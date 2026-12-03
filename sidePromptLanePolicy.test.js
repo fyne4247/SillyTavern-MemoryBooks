@@ -99,3 +99,18 @@ test('retry limit is clamped and a retry goes to the front of its lane', () => {
     assert.equal(laneFrontIndex(queue, sp('retry', 'Status')), 1);
     assert.equal(laneFrontIndex(queue, sp('retry', 'Other')), 3);
 });
+
+test('takeLaneJobs from a queue position leaves earlier runs of the lane in the queue', () => {
+    const queue = [sp('s11', 'Status'), sp('p11', 'Plot'), sp('s31', 'Status'), sp('s41', 'Status')];
+    const { held, remaining } = takeLaneJobs(queue, getSidePromptLaneKey(queue[0]), 2);
+    assert.deepEqual(ids(held), ['s31', 's41']);
+    assert.deepEqual(ids(remaining), ['s11', 'p11']);
+});
+
+test('a lane running in another chat keeps its runs here waiting, but not other lanes', () => {
+    const queue = [sp('s21', 'Status'), sp('p21', 'Plot')];
+    const busyLanes = [getSidePromptLaneKey(sp('elsewhere', 'Status'))];
+    assert.deepEqual(ids(selectStartableJobs(queue, [], { ...options(3), busyLanes })), ['p21']);
+    const otherBook = [getSidePromptLaneKey(sp('elsewhere', 'Status', 'Other'))];
+    assert.deepEqual(ids(selectStartableJobs(queue, [], { ...options(3), busyLanes: otherBook })), ['s21', 'p21']);
+});

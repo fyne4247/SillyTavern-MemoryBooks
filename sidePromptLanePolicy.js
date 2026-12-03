@@ -40,16 +40,18 @@ export function getSidePromptLaneKey(job) {
  *   type is skipped too, so each type keeps its own order.
  * - A job waiting for its notBefore time is skipped and keeps its lane busy, so later runs of
  *   that lane stay behind it.
+ * - busyLanes names lanes that are running somewhere else (another chat writing to the same
+ *   lorebook entry); their runs here wait as if a run of that lane were running in this queue.
  *
  * @param {object[]} queue
  * @param {object[]} running
- * @param {{ isConcurrent: (job: object) => boolean, limitFor: (type: string) => number, now?: number }} options
+ * @param {{ isConcurrent: (job: object) => boolean, limitFor: (type: string) => number, now?: number, busyLanes?: Iterable<string> }} options
  * @returns {object[]}
  */
-export function selectStartableJobs(queue = [], running = [], { isConcurrent, limitFor, now = Date.now() }) {
+export function selectStartableJobs(queue = [], running = [], { isConcurrent, limitFor, now = Date.now(), busyLanes: externalBusyLanes = [] }) {
     const picked = [];
     const active = [...running];
-    const busyLanes = new Set(running.map(getSidePromptLaneKey).filter(Boolean));
+    const busyLanes = new Set([...running.map(getSidePromptLaneKey), ...externalBusyLanes].filter(Boolean));
 
     for (const job of queue) {
         if (!isConcurrent(job)) {
@@ -78,17 +80,21 @@ export function selectStartableJobs(queue = [], running = [], { isConcurrent, li
 
 /**
  * Splits the queued jobs of a lane out of the queue.
+ * Only jobs at fromIndex or later are taken, so runs of the lane queued ahead of that position
+ * (earlier ranges) stay runnable.
  * @param {object[]} queue
  * @param {string} lane
+ * @param {number} [fromIndex=0]
  * @returns {{ held: object[], remaining: object[] }}
  */
-export function takeLaneJobs(queue = [], lane = '') {
+export function takeLaneJobs(queue = [], lane = '', fromIndex = 0) {
     if (!lane) return { held: [], remaining: [...queue] };
+    const start = Math.max(0, Number(fromIndex) || 0);
     const held = [];
     const remaining = [];
-    for (const job of queue) {
-        (getSidePromptLaneKey(job) === lane ? held : remaining).push(job);
-    }
+    queue.forEach((job, index) => {
+        (index >= start && getSidePromptLaneKey(job) === lane ? held : remaining).push(job);
+    });
     return { held, remaining };
 }
 

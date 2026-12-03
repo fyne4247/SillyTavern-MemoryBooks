@@ -220,3 +220,56 @@ test('a retried job shows its original detail, not the cancel or failure text', 
     const retried = api.getCurrentStoreRows().find(row => row.state === 'running');
     assert.equal(retried.detail, 'Messages 61-70');
 });
+
+test('canceling a queued run in the middle of a lane holds only the runs after it', async () => {
+    const api = jobsHarness({ limit: 7 });
+    const runs = controlledExecutor(api);
+    for (const range of ['1-10', '11-20', '21-30', '31-40']) {
+        api.enqueueStmbJob(tracker('Status', range));
+    }
+    assert.deepEqual(runs.running(), ['Status 1-10']);
+    const middle = api.getCurrentStoreRows().find(row => row.title === 'Status 21-30');
+    api.click('cancel-job', middle.id);
+    let states = rowStates(api);
+    assert.equal(states['Status 11-20'], 'queued');
+    assert.equal(states['Status 21-30'], 'canceled');
+    assert.equal(states['Status 31-40'], 'held');
+
+    await runs.finish('Status 1-10');
+    assert.deepEqual(runs.running(), ['Status 11-20']);
+
+    // Retrying the canceled run keeps it behind 11-20, the report it builds on.
+    const canceled = api.getCurrentStoreRows().find(row => row.title === 'Status 21-30' && row.state === 'canceled');
+    api.click('retry-job', canceled.id);
+    assert.deepEqual(runs.running(), ['Status 11-20']);
+    await runs.finish('Status 11-20');
+    assert.deepEqual(runs.running(), ['Status 21-30']);
+    await runs.finish('Status 21-30');
+    await runs.finish('Status 31-40');
+    assert.deepEqual(runs.started, ['Status 1-10', 'Status 11-20', 'Status 21-30', 'Status 31-40']);
+});
+
+test('two chats sharing a lorebook run the same tracker one at a time', async () => {
+    const api = jobsHarness({ limit: 7 });
+    const runs = controlledExecutor(api);
+    const chatB = {
+        chatKey: 'character:B.png:B',
+        chatRef: { type: 'character', characterId: 1, characterName: 'B', avatarUrl: 'B.png', fileName: 'B', label: 'B.png:B' },
+    };
+    const inChat = (chat, name, range) => ({ ...tracker(name, range), title: `${chat} ${name} ${range}` });
+
+    api.enqueueStmbJob(inChat('A', 'Status', '1-10'));
+    api.enqueueStmbJob({ ...inChat('B', 'Status', '1-10'), ...chatB });
+    api.enqueueStmbJob({ ...inChat('B', 'Plot', '1-10'), ...chatB });
+    // Chat B's Status waits for chat A's; its Plot is a different tracker and runs now.
+    assert.deepEqual(runs.running(), ['A Status 1-10', 'B Plot 1-10']);
+
+    await runs.finish('A Status 1-10');
+    assert.deepEqual(runs.running(), ['B Plot 1-10', 'B Status 1-10']);
+
+    // And the other way round: chat A waits while chat B's run of the tracker is going.
+    api.enqueueStmbJob(inChat('A', 'Status', '11-20'));
+    assert.ok(!runs.running().includes('A Status 11-20'));
+    await runs.finish('B Status 1-10');
+    assert.ok(runs.running().includes('A Status 11-20'));
+});

@@ -337,11 +337,13 @@ function findHeldLaneForBlocker(store, jobId) {
 /**
  * When a run of a side prompt lane does not complete, pause the later runs of that lane
  * instead of letting them run on top of a missing report.
+ * fromIndex is where the run sat in the queue: lane runs queued ahead of it are earlier ranges
+ * and stay runnable. A run that was running had no queued runs ahead of it, so it defaults to 0.
  */
-function holdLaneAfter(store, job) {
+function holdLaneAfter(store, job, fromIndex = 0) {
     const lane = getSidePromptLaneKey(job);
     if (!lane || !LANE_HOLD_STATES.has(String(job.state || ''))) return;
-    const { held, remaining } = takeLaneJobs(store.queue, lane);
+    const { held, remaining } = takeLaneJobs(store.queue, lane, fromIndex);
     if (held.length === 0) return;
     for (const heldJob of held) {
         heldJob.state = 'held';
@@ -547,6 +549,33 @@ async function executeRunningJob(chatKey, store, job, executor) {
         });
     } finally {
         runNextJob(chatKey).catch(error => console.warn(`${MODULE_NAME}: queue runner failed`, error));
+        wakeStoresWaitingOnLane(chatKey, getSidePromptLaneKey(job));
+    }
+}
+
+/** Lanes with a run in progress in any chat's store other than this one. */
+function getLanesRunningElsewhere(chatKey) {
+    const lanes = new Set();
+    for (const [key, store] of jobStores.entries()) {
+        if (key === chatKey) continue;
+        for (const job of getRunningJobs(store)) {
+            const lane = getSidePromptLaneKey(job);
+            if (lane) lanes.add(lane);
+        }
+    }
+    return lanes;
+}
+
+/**
+ * Lanes are owned across chats: two chats that share a lorebook write the same tracker entry.
+ * When a run of a lane finishes, start the next waiting run of that lane in the other chats.
+ */
+function wakeStoresWaitingOnLane(chatKey, lane) {
+    if (!lane) return;
+    for (const [key, store] of jobStores.entries()) {
+        if (key === chatKey) continue;
+        if (!store.queue.some(job => getSidePromptLaneKey(job) === lane)) continue;
+        runNextJob(key).catch(error => console.warn(`${MODULE_NAME}: queue runner failed`, error));
     }
 }
 
@@ -578,6 +607,7 @@ async function runNextJob(chatKey) {
         const startable = selectStartableJobs(store.queue, getRunningJobs(store), {
             isConcurrent: isConcurrentJob,
             limitFor: getConcurrentJobLimit,
+            busyLanes: getLanesRunningElsewhere(String(chatKey || '')),
         });
         for (const job of startable) {
             startQueuedJob(chatKey, store, job);
@@ -1057,11 +1087,13 @@ function handlePanelClick(event) {
         if (getRunningJobs(record.store).some(job => job.id === record.job.id)) {
             cancelActiveStmbJob(record.chatKey, record.job.id);
         } else {
+            // Only runs queued after this one are its successors; earlier runs of its lane stay runnable.
+            const queuePosition = record.store.queue.findIndex(job => job.id === record.job.id);
             record.store.queue = record.store.queue.filter(job => job.id !== record.job.id);
             record.job.state = 'canceled';
             record.job.finishedAt = Date.now();
             record.store.recentHistory.unshift(record.job);
-            holdLaneAfter(record.store, record.job);
+            holdLaneAfter(record.store, record.job, Math.max(0, queuePosition));
             touchStore(record.store);
             runNextJob(record.chatKey).catch(error => console.warn(`${MODULE_NAME}: queue runner failed`, error));
         }
