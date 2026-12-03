@@ -411,16 +411,11 @@ function resolveHeldSegment(store, blockerId, { cancel = false, retryJob = null 
             }
         }
     }
-    // A pause with no runs and no later pause behind it keeps nothing back.
+    // A pause with no runs and no later pause behind it keeps nothing back. An empty pause with
+    // later ones behind it stays: it keeps them waiting until this earlier run is retried or skipped.
     while (segments.length > 0 && segments[segments.length - 1].jobs.length === 0) segments.pop();
     if (segments.length === 0) getHeldLanes(store).delete(lane);
     return canceled;
-}
-
-/** Whether a blocker has paused runs of its own, so Skip and Cancel paused have something to act on. */
-function heldSegmentHasRuns(store, jobId) {
-    const found = findHeldSegment(store, jobId);
-    return Boolean(found && found.segments[found.index].jobs.length > 0);
 }
 
 function cancelHeldJobs(store, jobs) {
@@ -512,6 +507,8 @@ function queueAutoRetry(store, job) {
     const delay = Math.max(0, retryJob.notBefore - Date.now());
     setTimeout(() => {
         runNextJob(job.chatKey).catch(error => console.warn(`${MODULE_NAME}: queue runner failed`, error));
+        // If the retry cannot start yet in its own chat, other chats waiting on the lane may go on.
+        wakeStoresWaitingOnLane(job.chatKey, getSidePromptLaneKey(retryJob));
     }, delay + 50);
     return true;
 }
@@ -611,9 +608,11 @@ async function executeRunningJob(chatKey, store, job, executor) {
 /**
  * Lanes this chat must leave to another chat for now. Two chats that share a lorebook write the
  * same tracker entry, so a lane is owned across chats:
- * - a run of the lane is running in another chat, or waiting there for an automatic retry;
+ * - a run of the lane is running in another chat;
  * - another chat has a run of the lane queued earlier than this chat's next one (first come, first
- *   served, so one busy chat cannot keep the lane from the others).
+ *   served, so one busy chat cannot keep the lane from the others), and that run is either waiting
+ *   out an automatic retry delay or could start in its own chat now. An earlier run stuck behind
+ *   other work in its own chat does not hold this chat up.
  * A lane paused in another chat does not hold this chat: that pause can only be resolved from the
  * other chat, and this chat's user could not see why its runs were waiting.
  */
@@ -625,6 +624,19 @@ function getLanesBusyElsewhere(chatKey, store, now = Date.now(), deferredTo = ne
         if (lane && !firstHere.has(lane)) firstHere.set(lane, job);
     }
     const queuedEarlier = (job, mine) => Number(job?.queueSequence || 0) < Number(mine?.queueSequence || 0);
+    // Which chats are running each lane, so another chat's own chances can be judged.
+    const runningIn = new Map();
+    for (const [key, other] of jobStores.entries()) {
+        for (const job of getRunningJobs(other)) {
+            const lane = getSidePromptLaneKey(job);
+            if (!lane) continue;
+            if (!runningIn.has(lane)) runningIn.set(lane, new Set());
+            runningIn.get(lane).add(key);
+        }
+    }
+    const lanesRunningOutside = key => [...runningIn.entries()]
+        .filter(([, keys]) => [...keys].some(other => other !== key))
+        .map(([lane]) => lane);
     for (const [key, other] of jobStores.entries()) {
         if (key === chatKey) continue;
         for (const job of getRunningJobs(other)) {
@@ -648,6 +660,7 @@ function getLanesBusyElsewhere(chatKey, store, now = Date.now(), deferredTo = ne
                 isConcurrent: isConcurrentJob,
                 limitFor: getConcurrentJobLimit,
                 now,
+                busyLanes: lanesRunningOutside(key),
             }).map(item => item.id));
             // An earlier run stuck behind other work in its own chat does not hold this chat up.
             if (startableThere.has(job.id)) {
@@ -1127,7 +1140,7 @@ function renderStmbJobsUi() {
                        <button type="button" class="menu_button stmb-jobs-row-action" data-action="retry-memory" data-job-id="${escapeHtml(job.id)}">${escapeHtml(tr('STMemoryBooks_Jobs_RetryMemory', 'Retry Memory'))}</button>`
                     : `<button type="button" class="menu_button stmb-jobs-row-action" data-action="retry-job" data-job-id="${escapeHtml(job.id)}">${escapeHtml(tr('STMemoryBooks_Jobs_Retry', 'Retry'))}</button>`
                 : '';
-        const pausesLane = canRetry && heldSegmentHasRuns(currentRowsStore, job.id);
+        const pausesLane = canRetry && Boolean(findHeldLaneForBlocker(currentRowsStore, job.id));
         const laneActions = pausesLane
             ? `<button type="button" class="menu_button stmb-jobs-row-action" data-action="skip-lane" data-job-id="${escapeHtml(job.id)}" title="${escapeHtml(tr('STMemoryBooks_Jobs_SkipLaneHelp', 'Run the paused later runs without retrying this one'))}">${escapeHtml(tr('STMemoryBooks_Jobs_SkipLane', 'Skip'))}</button>
                <button type="button" class="menu_button stmb-jobs-row-action" data-action="cancel-lane" data-job-id="${escapeHtml(job.id)}">${escapeHtml(tr('STMemoryBooks_Jobs_CancelLane', 'Cancel paused'))}</button>`
@@ -1235,6 +1248,7 @@ function handlePanelClick(event) {
         return;
     }
     if (action === 'skip-lane' || action === 'cancel-lane') {
+        if (!areStmbJobsEnabled()) return;
         if (!findHeldSegment(record.store, record.job.id)) return;
         resolveHeldSegment(record.store, record.job.id, { cancel: action === 'cancel-lane' });
         touchStore(record.store);

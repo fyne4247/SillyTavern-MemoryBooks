@@ -30,9 +30,8 @@ function jobsHarness({ limit = 7 } = {}) {
             for (const job of store().queue) job.notBefore = 0;
             return runNextJob(getStmbChatKey());
         };
-        const hasPausedRuns = jobId => heldSegmentHasRuns(store(), jobId);
         const setEnabled = value => { jobsEnabled = value; };
-        return { enqueueStmbJob, registerStmbJobExecutor, click, store, getCurrentStoreRows, runNow, hasPausedRuns, setEnabled };
+        return { enqueueStmbJob, registerStmbJobExecutor, click, store, getCurrentStoreRows, runNow, setEnabled };
     })()`, deps);
     return api;
 }
@@ -378,7 +377,7 @@ test('two chats that each wait on the other for a different tracker do not loop'
     assert.deepEqual(runs.running(), ['A Plot 1-10', 'B Status 1-10']);
 });
 
-test('a failed run with nothing of its own paused offers no Skip, and its pause clears when the later one does', async () => {
+test('an earlier failure with nothing of its own paused stops pausing once the later pause is canceled', async () => {
     const api = jobsHarness({ limit: 7 });
     const runs = controlledExecutor(api);
     for (const range of ['1-10', '11-20', '21-30']) {
@@ -387,9 +386,8 @@ test('a failed run with nothing of its own paused offers no Skip, and its pause 
     const row = (title, state) => api.getCurrentStoreRows().find(item => item.title === title && (!state || item.state === state));
     api.click('cancel-job', row('Status 11-20').id);
     await runs.finish('Status 1-10', new Error('provider error'));
-    // 1-10 failed ahead of the canceled 11-20, but 21-30 is paused behind 11-20, not behind 1-10.
-    assert.equal(api.hasPausedRuns(row('Status 1-10', 'failed').id), false);
-    assert.equal(api.hasPausedRuns(row('Status 11-20', 'canceled').id), true);
+    // 1-10 failed ahead of the canceled 11-20; 21-30 is paused behind 11-20, and 1-10 keeps that pause waiting.
+    assert.equal(api.store().heldLanes.size, 1);
 
     api.click('cancel-lane', row('Status 11-20', 'canceled').id);
     assert.equal(api.store().heldLanes.size, 0);
@@ -397,7 +395,7 @@ test('a failed run with nothing of its own paused offers no Skip, and its pause 
     assert.deepEqual(runs.running(), ['Status 31-40']);
 });
 
-test('retry does nothing while jobs are turned off, and keeps the paused runs', async () => {
+test('retry and skip do nothing while jobs are turned off, and keep the paused runs', async () => {
     const api = jobsHarness({ limit: 7 });
     const runs = controlledExecutor(api);
     api.enqueueStmbJob(tracker('Status', '1-10'));
@@ -406,6 +404,7 @@ test('retry does nothing while jobs are turned off, and keeps the paused runs', 
     const failed = api.getCurrentStoreRows().find(item => item.state === 'failed');
     api.setEnabled(false);
     api.click('retry-job', failed.id);
+    api.click('skip-lane', failed.id);
     assert.deepEqual(runs.running(), []);
     assert.equal(rowStates(api)['Status 11-20'], 'held');
     assert.ok(api.getCurrentStoreRows().some(item => item.id === failed.id));
@@ -437,4 +436,21 @@ test('a later run waiting out its retry delay in another chat does not hold up a
     await runs.finish('B Busy 1-10');
     // A's retry is waiting, but B queued its Status first, so B runs it now.
     assert.deepEqual(runs.running(), ['B Status 1-10']);
+});
+
+test('a run waiting on another chat is not fooled by that chat being busy with a tracker running elsewhere', async () => {
+    const api = jobsHarness({ limit: 1 });
+    const runs = controlledExecutor(api);
+    const chatC = {
+        chatKey: 'character:C.png:C',
+        chatRef: { type: 'character', characterId: 2, characterName: 'C', avatarUrl: 'C.png', fileName: 'C', label: 'C.png:C' },
+    };
+    api.enqueueStmbJob({ ...tracker('Plot', '1-10'), title: 'C Plot 1-10', ...chatC });
+    api.enqueueStmbJob(inChat('B', 'Plot', '11-20'));
+    api.enqueueStmbJob(inChat('B', 'Status', '1-10'));
+    api.enqueueStmbJob(inChat('A', 'Status', '11-20'));
+    // B's Plot waits for C, so B's one slot goes to its Status, which was queued before A's.
+    assert.deepEqual(runs.running(), ['C Plot 1-10', 'B Status 1-10']);
+    await runs.finish('B Status 1-10');
+    assert.deepEqual(runs.running(), ['C Plot 1-10', 'A Status 11-20']);
 });
