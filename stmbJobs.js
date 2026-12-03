@@ -315,23 +315,51 @@ function getRunningJobs(store) {
     return store.runningJobs;
 }
 
+/**
+ * Paused lanes. Each lane maps to its pauses in lane order: [{ blockerId, jobs }]. A pause holds the
+ * runs queued after a run that did not complete (its blocker). A lane can have more than one pause:
+ * when an earlier run fails while later runs are already paused, the earlier pause goes in front,
+ * and the later pause stays paused behind it until the earlier one is resolved.
+ */
 function getHeldLanes(store) {
     if (!store) return new Map();
     if (!(store.heldLanes instanceof Map)) store.heldLanes = new Map();
     return store.heldLanes;
 }
 
+function getHeldSegments(store, lane) {
+    const segments = lane ? getHeldLanes(store).get(lane) : null;
+    return Array.isArray(segments) ? segments : [];
+}
+
+function getAllHeldSegments(store) {
+    return [...getHeldLanes(store).values()].flat();
+}
+
 function getHeldJobs(store) {
-    return [...getHeldLanes(store).values()].flatMap(entry => entry.jobs);
+    return getAllHeldSegments(store).flatMap(segment => segment.jobs);
+}
+
+function findHeldSegment(store, jobId) {
+    const id = String(jobId || '');
+    if (!id) return null;
+    for (const [lane, segments] of getHeldLanes(store).entries()) {
+        const index = segments.findIndex(segment => segment.blockerId === id);
+        if (index !== -1) return { lane, index, segments };
+    }
+    return null;
 }
 
 function findHeldLaneForBlocker(store, jobId) {
-    const id = String(jobId || '');
-    if (!id) return '';
-    for (const [lane, entry] of getHeldLanes(store).entries()) {
-        if (entry.blockerId === id) return lane;
+    return findHeldSegment(store, jobId)?.lane || '';
+}
+
+function markHeld(jobs, blockerId) {
+    for (const job of jobs) {
+        job.state = 'held';
+        job.heldBy = blockerId;
+        job.updatedAt = Date.now();
     }
-    return '';
 }
 
 /**
@@ -339,53 +367,71 @@ function findHeldLaneForBlocker(store, jobId) {
  * instead of letting them run on top of a missing report.
  * fromIndex is where the run sat in the queue: lane runs queued ahead of it are earlier ranges
  * and stay runnable. A run that was running had no queued runs ahead of it, so it defaults to 0.
+ * Queued and running runs of a lane always come before its paused runs, so this pause goes in
+ * front of any the lane already has.
  */
 function holdLaneAfter(store, job, fromIndex = 0) {
     const lane = getSidePromptLaneKey(job);
     if (!lane || !LANE_HOLD_STATES.has(String(job.state || ''))) return;
     const { held, remaining } = takeLaneJobs(store.queue, lane, fromIndex);
-    if (held.length === 0) return;
-    for (const heldJob of held) {
-        heldJob.state = 'held';
-        heldJob.heldBy = job.id;
-        heldJob.updatedAt = Date.now();
-    }
+    const segments = getHeldSegments(store, lane);
+    // With nothing queued after it and no later pause, there is nothing to keep behind this run.
+    if (held.length === 0 && segments.length === 0) return;
+    markHeld(held, job.id);
     store.queue = remaining;
-    getHeldLanes(store).set(lane, { blockerId: job.id, jobs: held });
+    getHeldLanes(store).set(lane, [{ blockerId: job.id, jobs: held }, ...segments]);
 }
 
-/** Moves a paused lane back into the queue, after anything already queued. */
-function releaseHeldLane(store, lane) {
-    const entry = getHeldLanes(store).get(lane);
-    if (!entry) return;
-    getHeldLanes(store).delete(lane);
-    for (const job of entry.jobs) {
-        job.state = 'queued';
-        delete job.heldBy;
-        job.updatedAt = Date.now();
-        store.queue.push(job);
+/**
+ * Resolves the pause a blocker caused: cancel its paused runs, or release them (after retryJob, when
+ * the blocker is being retried). Released runs go back into the queue only when no earlier pause of
+ * the lane is still waiting; otherwise they stay paused behind that earlier blocker.
+ * @returns {number} the number of runs canceled
+ */
+function resolveHeldSegment(store, blockerId, { cancel = false, retryJob = null } = {}) {
+    const found = findHeldSegment(store, blockerId);
+    if (!found) return 0;
+    const { lane, index, segments } = found;
+    const [segment] = segments.splice(index, 1);
+    let canceled = 0;
+    if (cancel) {
+        canceled = cancelHeldJobs(store, segment.jobs);
+    } else {
+        const jobs = retryJob ? [retryJob, ...segment.jobs] : segment.jobs;
+        if (index > 0) {
+            const earlier = segments[index - 1];
+            markHeld(jobs, earlier.blockerId);
+            earlier.jobs.push(...jobs);
+        } else {
+            for (const job of jobs) {
+                job.state = 'queued';
+                delete job.heldBy;
+                job.updatedAt = Date.now();
+                store.queue.push(job);
+            }
+        }
     }
+    if (segments.length === 0) getHeldLanes(store).delete(lane);
+    return canceled;
 }
 
-function cancelHeldLane(store, lane) {
-    const entry = getHeldLanes(store).get(lane);
-    if (!entry) return 0;
-    getHeldLanes(store).delete(lane);
-    for (const job of entry.jobs) {
+function cancelHeldJobs(store, jobs) {
+    for (const job of jobs) {
         job.cancelled = true;
         job.state = 'canceled';
         delete job.heldBy;
         job.finishedAt = Date.now();
         store.recentHistory.unshift(job);
     }
-    return entry.jobs.length;
+    return jobs.length;
 }
 
 function cancelAllHeldLanes(store) {
     let count = 0;
-    for (const lane of [...getHeldLanes(store).keys()]) {
-        count += cancelHeldLane(store, lane);
+    for (const segment of getAllHeldSegments(store)) {
+        count += cancelHeldJobs(store, segment.jobs);
     }
+    getHeldLanes(store).clear();
     return count;
 }
 
@@ -465,7 +511,7 @@ function queueAutoRetry(store, job) {
 function trimRecentHistory(store) {
     if (store.recentHistory.length <= RECENT_LIMIT) return;
     // Keep the run that paused a lane so it can still be retried, skipped, or canceled.
-    const blockers = new Set([...getHeldLanes(store).values()].map(entry => entry.blockerId));
+    const blockers = new Set(getAllHeldSegments(store).map(segment => segment.blockerId));
     const kept = store.recentHistory.slice(0, RECENT_LIMIT);
     for (const job of store.recentHistory.slice(RECENT_LIMIT)) {
         if (blockers.has(job.id)) kept.push(job);
@@ -548,22 +594,50 @@ async function executeRunningJob(chatKey, store, job, executor) {
             detail: isAbort ? 'Canceled' : needsReview ? 'Needs review' : job.detail,
         });
     } finally {
-        runNextJob(chatKey).catch(error => console.warn(`${MODULE_NAME}: queue runner failed`, error));
+        // Other chats waiting on this lane go first: a run they queued earlier takes the lane next.
         wakeStoresWaitingOnLane(chatKey, getSidePromptLaneKey(job));
+        runNextJob(chatKey).catch(error => console.warn(`${MODULE_NAME}: queue runner failed`, error));
     }
 }
 
-/** Lanes with a run in progress in any chat's store other than this one. */
-function getLanesRunningElsewhere(chatKey) {
-    const lanes = new Set();
-    for (const [key, store] of jobStores.entries()) {
+/**
+ * Lanes this chat must leave to another chat for now. Two chats that share a lorebook write the
+ * same tracker entry, so a lane is owned across chats:
+ * - a run of the lane is running in another chat, or waiting there for an automatic retry;
+ * - another chat has a run of the lane queued earlier than this chat's next one (first come, first
+ *   served, so one busy chat cannot keep the lane from the others).
+ * A lane paused in another chat does not hold this chat: that pause can only be resolved from the
+ * other chat, and this chat's user could not see why its runs were waiting.
+ */
+function getLanesBusyElsewhere(chatKey, store, now = Date.now(), deferredTo = new Set()) {
+    const busy = new Set();
+    const firstHere = new Map();
+    for (const job of store?.queue || []) {
+        const lane = getSidePromptLaneKey(job);
+        if (lane && !firstHere.has(lane)) firstHere.set(lane, job);
+    }
+    const queuedEarlier = (job, mine) => Number(job?.queueSequence || 0) < Number(mine?.queueSequence || 0);
+    for (const [key, other] of jobStores.entries()) {
         if (key === chatKey) continue;
-        for (const job of getRunningJobs(store)) {
+        for (const job of getRunningJobs(other)) {
             const lane = getSidePromptLaneKey(job);
-            if (lane) lanes.add(lane);
+            if (lane) busy.add(lane);
+        }
+        for (const job of other.queue || []) {
+            const lane = getSidePromptLaneKey(job);
+            if (!lane || busy.has(lane)) continue;
+            if (Number(job?.notBefore || 0) > now) {
+                busy.add(lane);
+                continue;
+            }
+            const mine = firstHere.get(lane);
+            if (mine && queuedEarlier(job, mine)) {
+                busy.add(lane);
+                deferredTo.add(key);
+            }
         }
     }
-    return lanes;
+    return busy;
 }
 
 /**
@@ -575,6 +649,17 @@ function wakeStoresWaitingOnLane(chatKey, lane) {
     for (const [key, store] of jobStores.entries()) {
         if (key === chatKey) continue;
         if (!store.queue.some(job => getSidePromptLaneKey(job) === lane)) continue;
+        runNextJob(key).catch(error => console.warn(`${MODULE_NAME}: queue runner failed`, error));
+    }
+}
+
+/**
+ * After runs leave this chat's queue without running (canceled), another chat may have been
+ * leaving a shared lane to them; let those chats start.
+ */
+function wakeOtherStores(chatKey) {
+    for (const [key, store] of jobStores.entries()) {
+        if (key === chatKey || store.queue.length === 0) continue;
         runNextJob(key).catch(error => console.warn(`${MODULE_NAME}: queue runner failed`, error));
     }
 }
@@ -597,17 +682,22 @@ function startQueuedJob(chatKey, store, job) {
         .catch(error => console.warn(`${MODULE_NAME}: queued job failed outside executor wrapper`, error));
 }
 
+// Chats already started in the current round of passing shared lanes between chats.
+let lanePassRound = null;
+
 async function runNextJob(chatKey) {
     const store = ensureStore(chatKey);
     if (store.runnerActive || store.queue.length === 0) {
         return;
     }
     store.runnerActive = true;
+    // Chats this one left a shared lane to: make sure they get to start it.
+    const deferredTo = new Set();
     try {
         const startable = selectStartableJobs(store.queue, getRunningJobs(store), {
             isConcurrent: isConcurrentJob,
             limitFor: getConcurrentJobLimit,
-            busyLanes: getLanesRunningElsewhere(String(chatKey || '')),
+            busyLanes: getLanesBusyElsewhere(String(chatKey || ''), store, Date.now(), deferredTo),
         });
         for (const job of startable) {
             startQueuedJob(chatKey, store, job);
@@ -615,7 +705,22 @@ async function runNextJob(chatKey) {
     } finally {
         store.runnerActive = false;
     }
+    // Each chat is visited once per round, so two chats that each wait on the other stop here.
+    const outerRound = lanePassRound === null;
+    if (outerRound) lanePassRound = new Set();
+    lanePassRound.add(String(chatKey || ''));
+    try {
+        for (const key of deferredTo) {
+            if (lanePassRound.has(key)) continue;
+            runNextJob(key).catch(error => console.warn(`${MODULE_NAME}: queue runner failed`, error));
+        }
+    } finally {
+        if (outerRound) lanePassRound = null;
+    }
 }
+
+// Order in which jobs were queued, across all chats (createdAt can repeat within a millisecond).
+let jobQueueSequence = 0;
 
 function normalizeJobInput(input = {}) {
     const chatRef = safeClone(input.chatRef || getCurrentStmbChatRef());
@@ -627,6 +732,8 @@ function normalizeJobInput(input = {}) {
         type: String(input.type || 'memory'),
         state: 'queued',
         createdAt: Date.now(),
+        // A retry keeps the place of the run it repeats, so it is not sent to the back behind other chats.
+        queueSequence: Number(input.queueSequence) > 0 ? Number(input.queueSequence) : ++jobQueueSequence,
         startedAt: null,
         finishedAt: null,
         updatedAt: Date.now(),
@@ -656,12 +763,12 @@ export function enqueueStmbJob(input = {}) {
     const job = normalizeJobInput(input);
     if (job.type === 'memory' && !job.payload?.resumeSavedMemory && guardPendingProgress(job.chatKey)) return null;
     const store = ensureStore(job.chatKey);
-    const heldLane = getHeldLanes(store).get(getSidePromptLaneKey(job));
-    if (heldLane) {
-        // An earlier run of this lane is paused; keep this run behind it.
-        job.state = 'held';
-        job.heldBy = heldLane.blockerId;
-        heldLane.jobs.push(job);
+    const heldSegments = getHeldSegments(store, getSidePromptLaneKey(job));
+    if (heldSegments.length > 0) {
+        // An earlier run of this lane is paused; keep this run behind the last pause.
+        const last = heldSegments[heldSegments.length - 1];
+        markHeld([job], last.blockerId);
+        last.jobs.push(job);
         touchStore(store);
         return cloneJobForView(job);
     }
@@ -738,6 +845,7 @@ export function cancelActiveStmbJob(chatKey = null, jobId = null) {
         job.abortController.abort('stmb-job-cancel');
     } catch {}
     cancelQueuedAfterMemoryJobs(store, job);
+    wakeOtherStores(key);
     const approval = pendingApprovals.get(job.id);
     if (approval) {
         pendingApprovals.delete(job.id);
@@ -810,6 +918,7 @@ export function cancelStmbJobsForChat(chatKey = null, reason = 'stmb-chat-rollba
     store.queue = [];
     count += cancelAllHeldLanes(store);
     touchStore(store);
+    wakeOtherStores(key);
     return count;
 }
 
@@ -1089,24 +1198,22 @@ function handlePanelClick(event) {
         } else {
             // Only runs queued after this one are its successors; earlier runs of its lane stay runnable.
             const queuePosition = record.store.queue.findIndex(job => job.id === record.job.id);
+            // A stale click for a run that already left the queue changes nothing.
+            if (queuePosition === -1) return;
             record.store.queue = record.store.queue.filter(job => job.id !== record.job.id);
             record.job.state = 'canceled';
             record.job.finishedAt = Date.now();
             record.store.recentHistory.unshift(record.job);
-            holdLaneAfter(record.store, record.job, Math.max(0, queuePosition));
+            holdLaneAfter(record.store, record.job, queuePosition);
             touchStore(record.store);
             runNextJob(record.chatKey).catch(error => console.warn(`${MODULE_NAME}: queue runner failed`, error));
+            wakeOtherStores(record.chatKey);
         }
         return;
     }
     if (action === 'skip-lane' || action === 'cancel-lane') {
-        const lane = findHeldLaneForBlocker(record.store, record.job.id);
-        if (!lane) return;
-        if (action === 'skip-lane') {
-            releaseHeldLane(record.store, lane);
-        } else {
-            cancelHeldLane(record.store, lane);
-        }
+        if (!findHeldSegment(record.store, record.job.id)) return;
+        resolveHeldSegment(record.store, record.job.id, { cancel: action === 'cancel-lane' });
         touchStore(record.store);
         runNextJob(record.chatKey).catch(error => console.warn(`${MODULE_NAME}: queue runner failed`, error));
         return;
@@ -1116,10 +1223,8 @@ function handlePanelClick(event) {
             ? buildMemoryOnlyRetryPlan(record.job)
             : buildJobRetryPlan(record.job, record.store.recentHistory);
         const consumedIds = new Set(retryPlan.consumedJobIds);
-        // A retried run goes back to the front of its paused lane: queue it, then the runs it paused.
-        const pausedLane = findHeldLaneForBlocker(record.store, record.job.id);
-        const pausedEntry = pausedLane ? getHeldLanes(record.store).get(pausedLane) : null;
-        if (pausedLane) getHeldLanes(record.store).delete(pausedLane);
+        // A retried run goes back to the front of the runs it paused: it runs first, then they do.
+        const pausesLane = Boolean(findHeldSegment(record.store, record.job.id));
         record.store.recentHistory = record.store.recentHistory.filter(job => !consumedIds.has(job.id));
         const retryInput = retryPlan.retryInput;
         if (retryInput.payload?.autoRetryAttempt) {
@@ -1128,15 +1233,21 @@ function handlePanelClick(event) {
         }
         delete retryInput.notBefore;
         delete retryInput.autoRetried;
-        enqueueStmbJob({
-            ...retryInput,
-            state: 'queued',
-            detail: record.job.initialDetail || record.job.detail,
-        });
-        if (pausedEntry) {
-            getHeldLanes(record.store).set(pausedLane, pausedEntry);
-            releaseHeldLane(record.store, pausedLane);
+        if (pausesLane) {
+            const retryJob = normalizeJobInput({
+                ...retryInput,
+                chatRef: retryInput.chatRef || record.job.chatRef,
+                chatKey: retryInput.chatKey || record.job.chatKey,
+                detail: record.job.initialDetail || record.job.detail,
+            });
+            resolveHeldSegment(record.store, record.job.id, { retryJob });
             runNextJob(record.chatKey).catch(error => console.warn(`${MODULE_NAME}: queue runner failed`, error));
+        } else {
+            enqueueStmbJob({
+                ...retryInput,
+                state: 'queued',
+                detail: record.job.initialDetail || record.job.detail,
+            });
         }
         touchStore(record.store);
         return;
