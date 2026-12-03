@@ -10344,6 +10344,14 @@ async function showSummaryConsolidationPopup(popupOptions = {}) {
     const selectedEntries = selected
       .map((id) => entryMap.get(String(id)))
       .filter(Boolean);
+    if (selectedEntries.length < selected.length) {
+      // Another consolidation queued some of the picked entries while this window was open.
+      toastr.warning(
+        `${selected.length - selectedEntries.length} of the picked ${sourcePlural.toLowerCase()} were just queued in another consolidation. Open Consolidate again to pick from the rest.`,
+        "STMemoryBooks",
+      );
+      return;
+    }
     const selectedCanonicalNumbers = new Set(
       selectedEntries.flatMap((entry) =>
         getEntrySourceCanonicalNumbers(entry, lorebookData),
