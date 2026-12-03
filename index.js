@@ -256,6 +256,7 @@ import {
   cancelAllStmbJobs,
   cancelStmbJobsForChat,
   enqueueStmbJob,
+  getActiveStmbJobsSnapshot,
   getCurrentStmbChatRef,
   getStmbChatKey,
   hasActiveStmbJobs,
@@ -327,6 +328,12 @@ import { createNarratorGenerationState } from "./narratorGenerationState.js";
 import "../../../../lib/select2.min.js";
 import { applyGroupMemoryPolicy, getGroupMemoryProfile, isCharacterAwarenessDisabled } from "./groupChatPolicy.js";
 import { setGroupSettingDisabled } from "./groupChatSettingsUi.js";
+import {
+  buildAutoConsolidationPromptKey,
+  collectClaimedSourceUids,
+  eligibleSecondarySourceEntries,
+  withoutClaimedEntries,
+} from "./consolidationClaimPolicy.js";
 
 const summaryPromptViewSort = createViewSort();
 const consolidationPromptViewSort = createViewSort();
@@ -9431,9 +9438,14 @@ async function maybePromptAutoConsolidation(targetTier, lorebookValidation = nul
       settings.moduleSettings.summaryTierMinimums?.[normalizedTargetTier],
       getDefaultSummaryMinChildren(normalizedTargetTier),
     );
-    const eligibleCount = Object.values(lorebookData.entries || {}).filter((entry) =>
-      isEligibleSummarySourceEntry(entry, sourceTier),
-    ).length;
+    // Entries a queued consolidation will use do not count again.
+    const unclaimedEligibleEntries = withoutClaimedEntries(
+      Object.values(lorebookData.entries || {}).filter((entry) =>
+        isEligibleSummarySourceEntry(entry, sourceTier),
+      ),
+      collectClaimedSourceUids(getActiveStmbJobsSnapshot(), lorebookState.name),
+    );
+    const eligibleCount = unclaimedEligibleEntries.length;
     if (eligibleCount < requiredMin) {
       return {
         ...emptyResult,
@@ -9445,7 +9457,7 @@ async function maybePromptAutoConsolidation(targetTier, lorebookValidation = nul
     }
 
     const stmbData = getSceneMarkers() || {};
-    const promptKey = `${normalizedTargetTier}:${eligibleCount}`;
+    const promptKey = buildAutoConsolidationPromptKey(normalizedTargetTier, unclaimedEligibleEntries);
     if (stmbData.autoConsolidationLastPromptKey === promptKey) {
       return {
         checked: true,
@@ -9864,8 +9876,12 @@ async function showSummaryConsolidationPopup(popupOptions = {}) {
     const getCurrentTargetTier = () =>
       clampInt(readIntInput(dlg.querySelector("#stmb-summary-tier"), 1), 1, 6);
     const getCandidatesForTier = (targetTier) => {
-      const eligibleEntries = allEntries.filter((entry) =>
-        isEligibleSummarySourceEntry(entry, getSourceTierForTarget(targetTier)),
+      // Entries a queued or running consolidation already claimed are left out so they are not consolidated twice.
+      const eligibleEntries = withoutClaimedEntries(
+        allEntries.filter((entry) =>
+          isEligibleSummarySourceEntry(entry, getSourceTierForTarget(targetTier)),
+        ),
+        collectClaimedSourceUids(getActiveStmbJobsSnapshot(), lorebookName),
       );
       const isConfiguredGroupLorebook =
         applyCharacterFilters && memoryBooksContext.isGroupChat &&
@@ -10328,6 +10344,14 @@ async function showSummaryConsolidationPopup(popupOptions = {}) {
     const selectedEntries = selected
       .map((id) => entryMap.get(String(id)))
       .filter(Boolean);
+    if (selectedEntries.length < selected.length) {
+      // Another consolidation queued some of the picked entries while this window was open.
+      toastr.warning(
+        `${selected.length - selectedEntries.length} of the picked ${sourcePlural.toLowerCase()} were just queued in another consolidation. Open Consolidate again to pick from the rest.`,
+        "STMemoryBooks",
+      );
+      return;
+    }
     const selectedCanonicalNumbers = new Set(
       selectedEntries.flatMap((entry) =>
         getEntrySourceCanonicalNumbers(entry, lorebookData),
@@ -10361,11 +10385,12 @@ async function showSummaryConsolidationPopup(popupOptions = {}) {
             readyItems.push(consolidationWorkItems[0]);
             continue;
           }
-          const eligibleItemEntries = Object.values(item.lorebookData.entries || {}).filter((entry) => {
-            if (!isEligibleSummarySourceEntry(entry, sourceTier)) return false;
-            if (selectedCanonicalNumbers.size === 0) return true;
-            return getEntrySourceCanonicalNumbers(entry, item.lorebookData)
-              .some((number) => selectedCanonicalNumbers.has(number));
+          // Entries a queued or running consolidation of this book already claimed are left out,
+          // so the same character memories are not queued twice.
+          const eligibleItemEntries = eligibleSecondarySourceEntries(item.lorebookData, {
+            sourceTier,
+            selectedCanonicalNumbers,
+            claimed: collectClaimedSourceUids(getActiveStmbJobsSnapshot(), item.lorebookName),
           });
           const itemEntries = sortEntries(filterManualGroupEntriesForRole(
             eligibleItemEntries,

@@ -491,3 +491,32 @@ test('a chat leaves a tracker to an earlier run whose chat is only held up by a 
     api.enqueueStmbJob(inChat('A', 'Status', '21-30'));
     assert.deepEqual(runs.running(), ['B Busy 1-10', 'A Status 21-30']);
 });
+
+test('a consolidation is not retried over memories another consolidation has queued since', async () => {
+    const api = jobsHarness({ limit: 7 });
+    const pending = [];
+    let fail = true;
+    api.registerStmbJobExecutor('consolidation', () => new Promise((resolve, reject) => {
+        if (fail) { fail = false; reject(new Error('provider error')); return; }
+        pending.push(resolve);
+    }));
+    const consolidation = title => ({
+        type: 'consolidation', title, lorebookName: 'Book',
+        payload: { lorebookName: 'Book', selectedEntries: [{ uid: 1 }, { uid: 2 }] },
+    });
+    api.enqueueStmbJob(consolidation('Arc A'));
+    await new Promise(resolve => setImmediate(resolve));
+    const failedA = api.getCurrentStoreRows().find(row => row.title === 'Arc A' && row.state === 'failed');
+    assert.ok(failedA);
+    api.enqueueStmbJob(consolidation('Arc B'));
+    assert.equal(pending.length, 1);
+
+    api.click('retry-job', failedA.id);
+    assert.equal(api.store().queue.length, 0);
+    assert.ok(api.getCurrentStoreRows().some(row => row.id === failedA.id));
+
+    pending.shift()();
+    await new Promise(resolve => setImmediate(resolve));
+    api.click('retry-job', failedA.id);
+    assert.equal(pending.length, 1);
+});

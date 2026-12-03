@@ -836,6 +836,44 @@ export function subscribeToStmbJobs(listener) {
     return () => jobListeners.delete(listener);
 }
 
+/**
+ * Running and queued jobs in every chat, reduced to what callers need to see which lorebook entries
+ * they will use. Read-only.
+ */
+/** Whether a consolidation about to be retried shares a source with one queued or running now. */
+function consolidationSourcesClaimed(input = {}) {
+    if (String(input?.type || '') !== 'consolidation') return false;
+    const lorebookName = String(input.lorebookName || input.payload?.lorebookName || '').trim();
+    const uids = new Set((Array.isArray(input.payload?.selectedEntries) ? input.payload.selectedEntries : [])
+        .map(entry => String(entry?.uid ?? ''))
+        .filter(Boolean));
+    if (!lorebookName || uids.size === 0) return false;
+    return getActiveStmbJobsSnapshot().some(job => (
+        job.type === 'consolidation'
+        && job.lorebookName.trim() === lorebookName
+        && job.selectedEntryUids.some(uid => uids.has(String(uid ?? '')))
+    ));
+}
+
+export function getActiveStmbJobsSnapshot() {
+    const jobs = [];
+    for (const [chatKey, store] of jobStores.entries()) {
+        for (const job of [...getRunningJobs(store), ...store.queue]) {
+            jobs.push({
+                id: String(job.id || ''),
+                chatKey,
+                type: String(job.type || ''),
+                state: String(job.state || ''),
+                lorebookName: String(job.lorebookName || job.payload?.lorebookName || ''),
+                selectedEntryUids: Array.isArray(job.payload?.selectedEntries)
+                    ? job.payload.selectedEntries.map(entry => entry?.uid)
+                    : [],
+            });
+        }
+    }
+    return jobs;
+}
+
 export function hasActiveStmbJobs(chatKey = null) {
     if (chatKey) {
         const store = jobStores.get(String(chatKey));
@@ -1274,6 +1312,14 @@ function handlePanelClick(event) {
         const retryPlan = action === 'retry-memory'
             ? buildMemoryOnlyRetryPlan(record.job)
             : buildJobRetryPlan(record.job, record.store.recentHistory);
+        if (consolidationSourcesClaimed(retryPlan.retryInput)) {
+            // Its memories were queued in another consolidation since this one stopped.
+            globalThis.toastr?.warning?.(
+                tr('STMemoryBooks_Jobs_RetryConsolidationClaimed', 'Some of these memories are already queued in another consolidation, so this one was not retried.'),
+                'STMemoryBooks',
+            );
+            return;
+        }
         const consumedIds = new Set(retryPlan.consumedJobIds);
         // A retried run goes back to the front of the runs it paused: it runs first, then they do.
         const pausesLane = Boolean(findHeldSegment(record.store, record.job.id));
