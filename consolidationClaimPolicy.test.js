@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import vm from 'node:vm';
 import { readFileSync } from 'node:fs';
-import { buildAutoConsolidationPromptKey, collectClaimedSourceUids, withoutClaimedEntries } from './consolidationClaimPolicy.js';
+import { buildAutoConsolidationPromptKey, collectClaimedSourceUids, eligibleSecondarySourceEntries, withoutClaimedEntries } from './consolidationClaimPolicy.js';
 
 const memories = (from, to) => Array.from({ length: to - from + 1 }, (_, index) => ({ uid: from + index }));
 const consolidation = (uids, lorebookName = 'Book') => ({ type: 'consolidation', lorebookName, selectedEntryUids: uids });
@@ -74,4 +74,34 @@ test('the job snapshot lists queued and running consolidations with their source
     release();
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual([...collectClaimedSourceUids(api.getActiveStmbJobsSnapshot(), 'Book')], ['3']);
+});
+
+test('a group consolidation leaves out character memories another consolidation already claimed', () => {
+    const memory = (uid, number) => ({ uid, comment: `[${number}] Memory ${number}`, stmemorybooks: true, STMB_memoryNumber: number });
+    // The character's own book holds its view of group memories 1-6.
+    const characterBook = { entries: Object.fromEntries([1, 2, 3, 4, 5, 6].map((n) => [String(100 + n), memory(100 + n, n)])) };
+    // A consolidation of the character book is already queued with that book's memories 1-3.
+    const activeJobs = [
+        consolidation([101, 102, 103], 'Character Book'),
+        consolidation([1, 2, 3, 4, 5, 6], 'Group Book'),
+    ];
+    const selectedCanonicalNumbers = new Set([1, 2, 3, 4, 5, 6]);
+
+    const entries = eligibleSecondarySourceEntries(characterBook, {
+        sourceTier: 0,
+        selectedCanonicalNumbers,
+        claimed: collectClaimedSourceUids(activeJobs, 'Character Book'),
+    });
+    assert.deepEqual(entries.map((entry) => entry.uid), [104, 105, 106]);
+
+    // Without a claim on the character book, all six are used; the group book's claim does not apply.
+    const unclaimed = eligibleSecondarySourceEntries(characterBook, {
+        sourceTier: 0,
+        selectedCanonicalNumbers,
+        claimed: collectClaimedSourceUids([consolidation([101, 102, 103], 'Group Book')], 'Character Book'),
+    });
+    assert.equal(unclaimed.length, 6);
+    // Only memories matching the selected group memories are used.
+    const someSelected = eligibleSecondarySourceEntries(characterBook, { sourceTier: 0, selectedCanonicalNumbers: new Set([5]) });
+    assert.deepEqual(someSelected.map((entry) => entry.uid), [105]);
 });

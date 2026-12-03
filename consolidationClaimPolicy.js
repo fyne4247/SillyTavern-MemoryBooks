@@ -1,6 +1,9 @@
 // Copyright (C) 2024–2026 Aiko Hanasaki
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import { getEntrySourceCanonicalNumbers } from './manualGroupLorebookPolicy.js';
+import { isEligibleSummarySourceEntry } from './summaryTiers.js';
+
 /**
  * Source entries a queued or running consolidation job has already claimed.
  *
@@ -56,4 +59,23 @@ export function buildAutoConsolidationPromptKey(targetTier, unclaimedEntries = [
         }
     }
     return `${targetTier}:${unclaimedEntries.length}:${newest}`;
+}
+
+/**
+ * Source entries of one secondary lorebook (a character book in a group consolidation) that this
+ * consolidation may use: eligible for the source tier, matching the selected group memories when
+ * there are any, and not already claimed by a queued or running consolidation of that lorebook.
+ *
+ * @param {object} lorebookData the secondary lorebook
+ * @param {{ sourceTier: number, selectedCanonicalNumbers?: Set<number>, claimed?: Set<string> }} options
+ * @returns {object[]}
+ */
+export function eligibleSecondarySourceEntries(lorebookData, { sourceTier, selectedCanonicalNumbers = new Set(), claimed = new Set() } = {}) {
+    const eligible = Object.values(lorebookData?.entries || {}).filter((entry) => {
+        if (!isEligibleSummarySourceEntry(entry, sourceTier)) return false;
+        if (selectedCanonicalNumbers.size === 0) return true;
+        return getEntrySourceCanonicalNumbers(entry, lorebookData)
+            .some((number) => selectedCanonicalNumbers.has(number));
+    });
+    return withoutClaimedEntries(eligible, claimed);
 }

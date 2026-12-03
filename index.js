@@ -331,6 +331,7 @@ import { setGroupSettingDisabled } from "./groupChatSettingsUi.js";
 import {
   buildAutoConsolidationPromptKey,
   collectClaimedSourceUids,
+  eligibleSecondarySourceEntries,
   withoutClaimedEntries,
 } from "./consolidationClaimPolicy.js";
 
@@ -10376,11 +10377,12 @@ async function showSummaryConsolidationPopup(popupOptions = {}) {
             readyItems.push(consolidationWorkItems[0]);
             continue;
           }
-          const eligibleItemEntries = Object.values(item.lorebookData.entries || {}).filter((entry) => {
-            if (!isEligibleSummarySourceEntry(entry, sourceTier)) return false;
-            if (selectedCanonicalNumbers.size === 0) return true;
-            return getEntrySourceCanonicalNumbers(entry, item.lorebookData)
-              .some((number) => selectedCanonicalNumbers.has(number));
+          // Entries a queued or running consolidation of this book already claimed are left out,
+          // so the same character memories are not queued twice.
+          const eligibleItemEntries = eligibleSecondarySourceEntries(item.lorebookData, {
+            sourceTier,
+            selectedCanonicalNumbers,
+            claimed: collectClaimedSourceUids(getActiveStmbJobsSnapshot(), item.lorebookName),
           });
           const itemEntries = sortEntries(filterManualGroupEntriesForRole(
             eligibleItemEntries,
