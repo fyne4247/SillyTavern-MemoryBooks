@@ -114,3 +114,9 @@ test('a lane running in another chat keeps its runs here waiting, but not other 
     const otherBook = [getSidePromptLaneKey(sp('elsewhere', 'Status', 'Other'))];
     assert.deepEqual(ids(selectStartableJobs(queue, [], { ...options(3), busyLanes: otherBook })), ['s21', 'p21']);
 });
+
+test('selectStartableJobs accepts no busy lanes from other chats', () => {
+    const job = { id: 'a', type: 'sidePrompt', payload: { lorebookName: 'Book', unifiedTitle: 'Status' } };
+    const picked = selectStartableJobs([job], [], { isConcurrent: () => true, limitFor: () => 7, busyLanes: null });
+    assert.deepEqual(picked.map(item => item.id), ['a']);
+});

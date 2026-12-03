@@ -51,7 +51,7 @@ export function getSidePromptLaneKey(job) {
 export function selectStartableJobs(queue = [], running = [], { isConcurrent, limitFor, now = Date.now(), busyLanes: externalBusyLanes = [] }) {
     const picked = [];
     const active = [...running];
-    const busyLanes = new Set([...running.map(getSidePromptLaneKey), ...externalBusyLanes].filter(Boolean));
+    const busyLanes = new Set([...running.map(getSidePromptLaneKey), ...(externalBusyLanes || [])].filter(Boolean));
 
     for (const job of queue) {
         if (!isConcurrent(job)) {
