@@ -1,0 +1,70 @@
+// Copyright (C) 2024–2026 Aiko Hanasaki
+// SPDX-License-Identifier: AGPL-3.0-only
+
+/**
+ * Side prompt catch-up.
+ *
+ * An interval side prompt runs once every N visible messages. When it has fallen behind (it was
+ * off, the queue was not running, or the chat was imported), /sideprompt-catchup queues one run
+ * per interval from its checkpoint, so each run reads the report the run before it saved.
+ */
+
+/**
+ * Splits [start, end] into chunks that each hold `interval` visible messages.
+ *
+ * A chunk ends on the message that brings its visible count to `interval`, so it lines up with
+ * where the interval trigger itself would have fired. Hidden (system) messages between chunks
+ * belong to the chunk after them.
+ *
+ * @param {Array<{is_system?: boolean}|null>} messages the chat
+ * @param {number} start first message index (inclusive)
+ * @param {number} end last message index (inclusive)
+ * @param {number} interval visible messages per run
+ * @param {{ includeRemainder?: boolean }} options include a last, shorter chunk
+ * @returns {{ chunks: Array<{start: number, end: number, visible: number}>, remainder: number }}
+ *   remainder is the number of visible messages left over when includeRemainder is false
+ */
+export function buildSidePromptCatchupChunks(messages = [], start = 0, end = -1, interval = 1, { includeRemainder = false } = {}) {
+    const size = Math.max(1, Math.floor(Number(interval) || 0));
+    const first = Math.max(0, Math.floor(Number(start) || 0));
+    const last = Math.min(messages.length - 1, Math.floor(Number(end)));
+    const chunks = [];
+    let chunkStart = first;
+    let visible = 0;
+    for (let i = first; i <= last; i++) {
+        const message = messages[i];
+        if (message && !message.is_system) visible++;
+        if (visible === size) {
+            chunks.push({ start: chunkStart, end: i, visible });
+            chunkStart = i + 1;
+            visible = 0;
+        }
+    }
+    if (visible > 0 && includeRemainder) {
+        chunks.push({ start: chunkStart, end: last, visible });
+        return { chunks, remainder: 0 };
+    }
+    return { chunks, remainder: visible };
+}
+
+/**
+ * Reads the name and optional X-Y range from /sideprompt-catchup's text. The name may be quoted
+ * or bare; an empty result means "every interval side prompt".
+ * @param {string} raw
+ * @returns {{ name: string, range: {start: number, end: number}|null, error: string|null }}
+ */
+export function parseSidePromptCatchupArgs(raw = '') {
+    let text = String(raw || '').trim();
+    let range = null;
+    const rangeMatch = text.match(/(?:^|\s)(\d+)\s*[-–—]\s*(\d+)\s*$/);
+    if (rangeMatch) {
+        const start = Number(rangeMatch[1]);
+        const end = Number(rangeMatch[2]);
+        if (end < start) return { name: '', range: null, error: 'range' };
+        range = { start, end };
+        text = text.slice(0, rangeMatch.index).trim();
+    }
+    const quoted = text.match(/^(["'])(.*)\1$/s);
+    const name = (quoted ? quoted[2] : text).trim();
+    return { name, range, error: null };
+}

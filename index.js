@@ -141,12 +141,14 @@ import {
 } from "./consolidationWorkItemPolicy.js";
 import { getGroupParticipantConfirmationPolicy } from "./groupParticipantPolicy.js";
 import {
+  ensureSidePromptJobExecutorRegistered,
   evaluateTrackers,
   generateSidePromptFromSnapshot,
   isSidePromptEntryTitle,
   prepareSidePromptRegenerationRun,
   runAfterMemory,
   runSidePrompt,
+  runSidePromptCatchup,
   runSidePromptSet,
 } from "./sidePrompts.js";
 import {
@@ -2186,6 +2188,12 @@ async function handleSidePromptCommand(namedArgs, unnamedArgs) {
     return "";
   }
   return runSidePrompt(raw);
+}
+
+async function handleSidePromptCatchupCommand(namedArgs, unnamedArgs) {
+  return runSidePromptCatchup(String(unnamedArgs || "").trim(), {
+    interval: namedArgs?.interval,
+  });
 }
 
 async function handleSidePromptSetCommand(namedArgs, unnamedArgs) {
@@ -12617,6 +12625,38 @@ function registerSlashCommands() {
     ],
   });
 
+  const sidePromptCatchupCmd = SlashCommand.fromProps({
+    name: "sideprompt-catchup",
+    callback: handleSidePromptCatchupCommand,
+    rawQuotes: true,
+    helpString: translate(
+      'Queue the runs that interval side prompts missed, one per interval from each checkpoint. With no name, catches up every interval side prompt of this chat. Usage: /sideprompt-catchup ["Name"] [interval=N] [X-Y]',
+      "STMemoryBooks_Slash_SidePromptCatchup_Help",
+    ),
+    namedArgumentList: [
+      SlashCommandNamedArgument.fromProps({
+        name: "interval",
+        description: translate(
+          "Visible messages per run (default: the side prompt's own interval)",
+          "STMemoryBooks_Slash_SidePromptCatchup_ArgIntervalDesc",
+        ),
+        typeList: [ARGUMENT_TYPE.NUMBER],
+        isRequired: false,
+      }),
+    ],
+    unnamedArgumentList: [
+      SlashCommandArgument.fromProps({
+        description: translate(
+          "Side prompt name (optional), optionally followed by X-Y range",
+          "STMemoryBooks_Slash_SidePromptCatchup_ArgDesc",
+        ),
+        typeList: [ARGUMENT_TYPE.STRING],
+        isRequired: false,
+        enumProvider: allSidePromptTemplateEnumProvider,
+      }),
+    ],
+  });
+
   const sidePromptSetCmd = SlashCommand.fromProps({
     name: "sideprompt-set",
     callback: handleSidePromptSetCommand,
@@ -12749,6 +12789,7 @@ function registerSlashCommands() {
   SlashCommandParser.addCommandObject(nextMemoryCmd);
   SlashCommandParser.addCommandObject(stmbCatchupCmd);
   SlashCommandParser.addCommandObject(sidePromptCmd);
+  SlashCommandParser.addCommandObject(sidePromptCatchupCmd);
   SlashCommandParser.addCommandObject(sidePromptSetCmd);
   SlashCommandParser.addCommandObject(sidePromptMacroSetCmd);
   SlashCommandParser.addCommandObject(sidePromptOnCmd);
@@ -14645,6 +14686,8 @@ async function init() {
   registerStmbJobExecutor("memoryAssistance", executeQueuedMemoryAssistanceJob);
   registerStmbJobExecutor("consolidation", executeQueuedConsolidationJob);
   registerStmbJobExecutor("regeneration", executeQueuedLorebookRegenerationJob);
+  // Side prompt jobs saved before a reload are resumed as soon as the queue starts.
+  ensureSidePromptJobExecutorRegistered();
   subscribeToStmbJobs(handleStmbJobStateChanged);
   initStmbJobsIfTopInfoBarEnabled();
 

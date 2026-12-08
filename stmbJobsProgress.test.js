@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { readFileSync } from 'node:fs';
 import * as lanePolicy from './sidePromptLanePolicy.js';
+import * as queuePolicy from './stmbJobQueuePolicy.js';
 
 function jobsHarness() {
     const state = { blocked: false, loaded: true, saves: 0, metadata: { STMemoryBooks: { keep: true } } };
@@ -13,6 +14,7 @@ function jobsHarness() {
         .replace(/^import[\s\S]*?;\r?\n/gm, '').replace(/^export /gm, '');
     const deps = {
         ...lanePolicy,
+        ...queuePolicy,
         POPUP_RESULT: { CUSTOM1: 1001 }, structuredClone, console, setTimeout, clearTimeout, AbortController,
         createViewSort: () => ({ field: null, direction: 1, order: rows => rows, reset() {} }),
         translate: fallback => fallback,

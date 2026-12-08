@@ -13,6 +13,7 @@ import {
     openThirdPartyExtensionMenu,
 } from '../../../extensions.js';
 import { loadWorldInfo } from '../../../world-info.js';
+import { localforage } from '../../../../lib.js';
 import { translate } from '../../../i18n.js';
 import { Popup, POPUP_RESULT, POPUP_TYPE } from '../../../popup.js';
 import { guardPendingProgress, isProgressChatLoaded, updateProgress } from './stmbProgress.js';
@@ -32,6 +33,13 @@ import {
     selectStartableJobs,
     takeLaneJobs,
 } from './sidePromptLanePolicy.js';
+import {
+    buildPersistedQueue,
+    countPersistedJobs,
+    groupJobRows,
+    isReadablePersistedQueue,
+    summarizeJobGroup,
+} from './stmbJobQueuePolicy.js';
 
 const MODULE_NAME = 'STMemoryBooks-Jobs';
 const TOP_INFO_BAR_ID = 'extensionTopBar';
@@ -77,6 +85,22 @@ let jobsSummary = null;
 let jobsRows = null;
 let jobsActions = null;
 let missingTopInfoBarNoticeShown = false;
+
+// Queue persistence: side prompt jobs are saved to browser storage and resumed after a reload.
+// Only one tab owns the saved queue, so two open tabs do not both run it.
+const QUEUE_STORAGE_KEY = 'STMemoryBooks_jobQueue';
+const QUEUE_OWNER_KEY = 'STMemoryBooks_jobQueueOwner';
+const QUEUE_OWNER_HEARTBEAT_MS = 30_000;
+// Background tabs may run timers only once a minute, so an owner is stale only well after that.
+const QUEUE_OWNER_STALE_MS = 150_000;
+const QUEUE_PERSIST_DELAY_MS = 300;
+const queueTabId = `stmb-tab-${Date.now().toString(16)}-${Math.random().toString(16).slice(2, 10)}`;
+let queueOwner = false;
+let queueRestored = false;
+let queueOwnerTimer = null;
+let queuePersistTimer = null;
+// Grouped job cards the user has opened.
+const expandedJobGroups = new Set();
 
 function placeJobsTopBarButton(topBar, wrapper) {
     const chatName = document.getElementById(TOP_INFO_BAR_CHAT_NAME_ID);
@@ -409,6 +433,8 @@ function cloneJobForView(job = {}) {
         parentJobId: String(job.parentJobId || ''),
         parentJobOrder: normalizeParentJobOrder(job.parentJobOrder),
         heldBy: String(job.heldBy || ''),
+        laneKey: getSidePromptLaneKey(job),
+        restoredAt: Number(job.restoredAt || 0),
         autoRetryAttempt: Number(job.payload?.autoRetryAttempt || 0),
         autoRetryLimit: getAutoRetryLimit(job),
         autoRetried: job.autoRetried === true,
@@ -417,7 +443,198 @@ function cloneJobForView(job = {}) {
 
 function touchStore(store) {
     store.lastUpdated = Date.now();
+    schedulePersistQueue();
     notifyJobListeners();
+}
+
+function getQueueStorage() {
+    // SillyTavern's IndexedDB wrapper. The tests load this file without its imports.
+    return typeof localforage === 'undefined' ? null : localforage;
+}
+
+function getQueueOwnerStorage() {
+    try {
+        return globalThis.localStorage || null;
+    } catch {
+        return null;
+    }
+}
+
+function readQueueOwner(storage) {
+    try {
+        return JSON.parse(storage.getItem(QUEUE_OWNER_KEY) || 'null');
+    } catch {
+        return null;
+    }
+}
+
+/** Claims or refreshes this tab's ownership of the saved queue. Returns whether this tab owns it. */
+function claimQueueOwnership() {
+    const storage = getQueueOwnerStorage();
+    if (!storage) return true;
+    const now = Date.now();
+    const owner = readQueueOwner(storage);
+    if (owner && owner.tabId !== queueTabId && now - Number(owner.at || 0) < QUEUE_OWNER_STALE_MS) {
+        return false;
+    }
+    try {
+        storage.setItem(QUEUE_OWNER_KEY, JSON.stringify({ tabId: queueTabId, at: now }));
+    } catch {
+        return true;
+    }
+    return readQueueOwner(storage)?.tabId === queueTabId;
+}
+
+function releaseQueueOwnership() {
+    if (!queueOwner) return;
+    persistQueueNow();
+    const storage = getQueueOwnerStorage();
+    if (storage && readQueueOwner(storage)?.tabId === queueTabId) {
+        try {
+            storage.removeItem(QUEUE_OWNER_KEY);
+        } catch {}
+    }
+    queueOwner = false;
+}
+
+function schedulePersistQueue() {
+    if (!queueOwner || !queueRestored || queuePersistTimer) return;
+    queuePersistTimer = setTimeout(() => {
+        queuePersistTimer = null;
+        persistQueueNow();
+    }, QUEUE_PERSIST_DELAY_MS);
+}
+
+function persistQueueNow() {
+    const storage = getQueueStorage();
+    if (!storage || !queueOwner || !queueRestored) return;
+    if (queuePersistTimer) {
+        clearTimeout(queuePersistTimer);
+        queuePersistTimer = null;
+    }
+    const saved = buildPersistedQueue([...jobStores.entries()].map(([chatKey, store]) => [chatKey, {
+        running: getRunningJobs(store),
+        queue: store.queue,
+        heldLanes: getHeldLanes(store),
+        recentHistory: store.recentHistory,
+    }]));
+    const write = countPersistedJobs(saved) > 0
+        ? storage.setItem(QUEUE_STORAGE_KEY, saved)
+        : storage.removeItem(QUEUE_STORAGE_KEY);
+    Promise.resolve(write).catch(error => console.warn(`${MODULE_NAME}: saving the job queue failed`, error));
+}
+
+function reviveStoredJob(stored, { keepState = false } = {}) {
+    const now = Date.now();
+    return {
+        ...stored,
+        state: keepState ? String(stored.state || 'failed') : 'queued',
+        startedAt: keepState ? Number(stored.startedAt || 0) || null : null,
+        finishedAt: keepState ? Number(stored.finishedAt || now) : null,
+        updatedAt: now,
+        restoredAt: now,
+        result: null,
+        approvalRequest: null,
+        error: keepState ? stored.error || null : null,
+        abortController: new AbortController(),
+        cancelled: false,
+    };
+}
+
+function getAllStoreJobIds(store) {
+    return new Set([
+        ...getRunningJobs(store),
+        ...store.queue,
+        ...getHeldJobs(store),
+        ...store.recentHistory,
+    ].map(job => job.id));
+}
+
+/** Puts the saved queue back and starts it. Jobs this tab already has are not added twice. */
+async function restorePersistedQueue() {
+    const storage = getQueueStorage();
+    if (!storage) {
+        queueRestored = true;
+        return;
+    }
+    let saved = null;
+    try {
+        saved = await storage.getItem(QUEUE_STORAGE_KEY);
+    } catch (error) {
+        console.warn(`${MODULE_NAME}: reading the saved job queue failed`, error);
+    }
+    queueRestored = true;
+    if (!queueOwner || !isReadablePersistedQueue(saved)) return;
+
+    let restored = 0;
+    for (const [chatKey, savedStore] of Object.entries(saved.stores)) {
+        const store = ensureStore(chatKey);
+        const known = getAllStoreJobIds(store);
+        for (const stored of savedStore.jobs || []) {
+            if (!stored?.id || known.has(stored.id)) continue;
+            store.queue.push(reviveStoredJob(stored));
+            restored++;
+        }
+        for (const savedLane of savedStore.heldLanes || []) {
+            const jobs = (savedLane.jobs || [])
+                .filter(stored => stored?.id && !known.has(stored.id))
+                .map(stored => reviveStoredJob(stored));
+            if (jobs.length === 0) continue;
+            restored += jobs.length;
+            const blocker = savedLane.blocker;
+            if (blocker?.id && !known.has(blocker.id) && !getHeldLanes(store).has(savedLane.lane)) {
+                // Keep the lane paused behind the run that paused it, so it can still be retried or skipped.
+                store.recentHistory.unshift(reviveStoredJob(blocker, { keepState: true }));
+                for (const job of jobs) {
+                    job.state = 'held';
+                    job.heldBy = blocker.id;
+                }
+                getHeldLanes(store).set(savedLane.lane, { blockerId: blocker.id, jobs });
+            } else {
+                store.queue.push(...jobs);
+            }
+        }
+        touchStore(store);
+        runNextJob(chatKey).catch(error => console.warn(`${MODULE_NAME}: queue runner failed`, error));
+    }
+    if (restored > 0 && typeof toastr !== 'undefined') {
+        toastr.info(
+            tr('STMemoryBooks_Jobs_RestoredToast', 'Resumed {{count}} Memory Books side prompt job(s) from before the page was closed.', { count: restored }),
+            'STMemoryBooks',
+        );
+    }
+}
+
+function checkQueueOwnership() {
+    const owned = claimQueueOwnership();
+    if (owned && !queueOwner) {
+        queueOwner = true;
+        restorePersistedQueue()
+            .catch(error => console.warn(`${MODULE_NAME}: restoring the job queue failed`, error))
+            .finally(() => schedulePersistQueue());
+    } else if (!owned && queueOwner) {
+        // Another tab took over the saved queue; stop writing to it.
+        queueOwner = false;
+    }
+}
+
+function handleBeforeUnload(event) {
+    if (!hasActiveStmbJobs()) return undefined;
+    // Browsers show their own "Leave site?" text; the message itself is ignored.
+    event.preventDefault();
+    event.returnValue = '';
+    return '';
+}
+
+function startQueuePersistence() {
+    if (queueOwnerTimer || typeof window === 'undefined') return;
+    checkQueueOwnership();
+    queueOwnerTimer = setInterval(checkQueueOwnership, QUEUE_OWNER_HEARTBEAT_MS);
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    window.addEventListener('pagehide', releaseQueueOwnership);
+    window.addEventListener('pageshow', event => {
+        if (event.persisted) checkQueueOwnership();
+    });
 }
 
 function notifyJobListeners() {
@@ -672,6 +889,21 @@ export function getActiveStmbJobsSnapshot() {
         }
     }
     return jobs;
+}
+
+/**
+ * Whether a side prompt run that writes this lorebook entry is running, queued, or paused in a chat.
+ * @param {string} chatKey
+ * @param {string} lorebookName
+ * @param {string} unifiedTitle
+ */
+export function hasActiveStmbSidePromptLane(chatKey, lorebookName, unifiedTitle) {
+    const store = jobStores.get(String(chatKey || ''));
+    if (!store) return false;
+    const lane = getSidePromptLaneKey({ type: 'sidePrompt', payload: { lorebookName, unifiedTitle } });
+    if (!lane) return false;
+    if (getHeldLanes(store).has(lane)) return true;
+    return [...getRunningJobs(store), ...store.queue].some(job => getSidePromptLaneKey(job) === lane);
 }
 
 export function hasActiveStmbJobs(chatKey = null) {
@@ -939,6 +1171,106 @@ function getCurrentStoreRows() {
     ].map(cloneJobForView);
 }
 
+function renderJobRow(job, store) {
+    const canReview = job.state === 'needs_review' || job.state === 'awaiting_approval';
+    const canCancel = ACTIVE_STATES.has(String(job.state)) && job.state !== 'needs_review';
+    // A run that already went back into the queue as an automatic retry is not retried again by hand.
+    const canRetry = ['failed', 'blocked', 'canceled'].includes(String(job.state)) && !job.autoRetried;
+    const attrs = canReview ? ` data-action="open-approval" data-job-id="${escapeHtml(job.id)}" tabindex="0"` : '';
+    const action = canCancel
+        ? `<button type="button" class="menu_button stmb-jobs-row-action" data-action="cancel-job" data-job-id="${escapeHtml(job.id)}">${escapeHtml(tr('STMemoryBooks_Jobs_Cancel', 'Cancel'))}</button>`
+        : canRetry
+            ? String(job.type || '') === 'memory'
+                ? `<button type="button" class="menu_button stmb-jobs-row-action" data-action="retry-all" data-job-id="${escapeHtml(job.id)}">${escapeHtml(tr('STMemoryBooks_Jobs_RetryAll', 'Retry All'))}</button>
+                   <button type="button" class="menu_button stmb-jobs-row-action" data-action="retry-memory" data-job-id="${escapeHtml(job.id)}">${escapeHtml(tr('STMemoryBooks_Jobs_RetryMemory', 'Retry Memory'))}</button>`
+                : `<button type="button" class="menu_button stmb-jobs-row-action" data-action="retry-job" data-job-id="${escapeHtml(job.id)}">${escapeHtml(tr('STMemoryBooks_Jobs_Retry', 'Retry'))}</button>`
+            : '';
+    const pausesLane = canRetry && Boolean(findHeldLaneForBlocker(store, job.id));
+    const laneActions = pausesLane
+        ? `<button type="button" class="menu_button stmb-jobs-row-action" data-action="skip-lane" data-job-id="${escapeHtml(job.id)}" title="${escapeHtml(tr('STMemoryBooks_Jobs_SkipLaneHelp', 'Run the paused later runs without retrying this one'))}">${escapeHtml(tr('STMemoryBooks_Jobs_SkipLane', 'Skip'))}</button>
+           <button type="button" class="menu_button stmb-jobs-row-action" data-action="cancel-lane" data-job-id="${escapeHtml(job.id)}">${escapeHtml(tr('STMemoryBooks_Jobs_CancelLane', 'Cancel paused'))}</button>`
+        : '';
+    const heldNote = job.state === 'held'
+        ? tr('STMemoryBooks_Jobs_HeldNote', 'Waiting until an earlier run of this side prompt is retried, skipped, or canceled.')
+        : job.autoRetryAttempt > 0
+            ? tr('STMemoryBooks_Jobs_AutoRetryNote', 'Automatic retry {{attempt}} of {{limit}}', { attempt: job.autoRetryAttempt, limit: job.autoRetryLimit })
+            : job.restoredAt > 0 && ['queued', 'held'].includes(String(job.state))
+                ? tr('STMemoryBooks_Jobs_RestoredNote', 'Resumed after the page was reloaded')
+                : '';
+    const messageRange = formatMessageRange(job);
+    return `
+        <div class="stmb-jobs-row ${getStateToneClass(job)}"${attrs}>
+            <div class="stmb-jobs-row-main">
+                <div class="stmb-jobs-row-header">
+                    <span class="stmb-jobs-row-icon"></span>
+                    <strong>${escapeHtml(getJobLabel(job))}</strong>
+                    <span class="stmb-jobs-row-status">${escapeHtml(getJobStateLabel(job))}</span>
+                </div>
+                ${job.detail ? `<div class="stmb-jobs-row-detail">${escapeHtml(job.detail)}</div>` : ''}
+                ${job.lorebookName ? `<div class="stmb-jobs-row-meta">${escapeHtml(tr('STMemoryBooks_Jobs_Lorebook', 'Lorebook'))}: ${escapeHtml(job.lorebookName)}</div>` : ''}
+                ${messageRange ? `<div class="stmb-jobs-row-meta">${escapeHtml(messageRange)}</div>` : ''}
+                ${formatElapsed(job) ? `<div class="stmb-jobs-row-meta">${escapeHtml(formatElapsed(job))}</div>` : ''}
+                ${heldNote ? `<div class="stmb-jobs-row-meta">${escapeHtml(heldNote)}</div>` : ''}
+                ${job.error?.message ? `<div class="stmb-jobs-row-error">${escapeHtml(job.error.message)}</div>` : ''}
+            </div>
+            ${action || laneActions ? `<div class="stmb-jobs-row-actions">${action}${laneActions}</div>` : ''}
+        </div>`;
+}
+
+function getJobGroupKey(job = {}) {
+    return job.laneKey
+        ? `lane:${job.laneKey}`
+        : `${String(job.type || '')}\u0000${getJobLabel(job)}`;
+}
+
+function needsOwnJobCard(job, store) {
+    const state = String(job.state || '');
+    if (state === 'needs_review' || state === 'awaiting_approval') return true;
+    if (['failed', 'blocked'].includes(state)) return true;
+    return state === 'canceled' && Boolean(findHeldLaneForBlocker(store, job.id));
+}
+
+function formatJobGroupCounts(counts) {
+    const parts = [];
+    if (counts.running) parts.push(tr('STMemoryBooks_Jobs_GroupRunning', '{{count}} running', { count: counts.running }));
+    if (counts.queued) parts.push(tr('STMemoryBooks_Jobs_GroupQueued', '{{count}} queued', { count: counts.queued }));
+    if (counts.held) parts.push(tr('STMemoryBooks_Jobs_GroupHeld', '{{count}} paused', { count: counts.held }));
+    if (counts.completed) parts.push(tr('STMemoryBooks_Jobs_GroupCompleted', '{{count}} completed', { count: counts.completed }));
+    if (counts.failed) parts.push(tr('STMemoryBooks_Jobs_GroupFailed', '{{count}} failed', { count: counts.failed }));
+    if (counts.canceled) parts.push(tr('STMemoryBooks_Jobs_GroupCanceled', '{{count}} canceled or skipped', { count: counts.canceled }));
+    return parts.join(' · ');
+}
+
+function renderJobGroup(group, store) {
+    const { counts, current, total } = summarizeJobGroup(group.jobs);
+    const expanded = expandedJobGroups.has(group.key);
+    const toneJob = counts.running ? { state: 'running' } : counts.queued ? { state: 'queued' } : current;
+    const canCancelWaiting = counts.queued + counts.held > 0;
+    const currentLabel = current
+        ? `${getJobStateLabel(current)}${current.detail ? ` — ${current.detail}` : ''}`
+        : '';
+    const messageRange = current ? formatMessageRange(current) : '';
+    return `
+        <div class="stmb-jobs-group ${getStateToneClass(toneJob)}">
+            <div class="stmb-jobs-row stmb-jobs-group-header">
+                <div class="stmb-jobs-row-main">
+                    <div class="stmb-jobs-row-header">
+                        <button type="button" class="menu_button stmb-jobs-group-toggle" data-action="toggle-group" data-group-key="${escapeHtml(encodeURIComponent(group.key))}" aria-expanded="${expanded ? 'true' : 'false'}" title="${escapeHtml(expanded ? tr('STMemoryBooks_Jobs_GroupCollapse', 'Hide runs') : tr('STMemoryBooks_Jobs_GroupExpand', 'Show runs'))}">
+                            <i class="fa-solid ${expanded ? 'fa-chevron-down' : 'fa-chevron-right'}"></i>
+                        </button>
+                        <strong>${escapeHtml(getJobLabel(current || group.jobs[0]))}</strong>
+                        <span class="stmb-jobs-row-status">${escapeHtml(tr('STMemoryBooks_Jobs_GroupRuns', '{{count}} runs', { count: total }))}</span>
+                    </div>
+                    <div class="stmb-jobs-row-detail">${escapeHtml(formatJobGroupCounts(counts))}</div>
+                    ${currentLabel ? `<div class="stmb-jobs-row-meta">${escapeHtml(tr('STMemoryBooks_Jobs_GroupNow', 'Now: {{label}}', { label: currentLabel }))}</div>` : ''}
+                    ${messageRange && !current?.detail ? `<div class="stmb-jobs-row-meta">${escapeHtml(messageRange)}</div>` : ''}
+                </div>
+                ${canCancelWaiting ? `<div class="stmb-jobs-row-actions"><button type="button" class="menu_button stmb-jobs-row-action" data-action="cancel-group" data-group-key="${escapeHtml(encodeURIComponent(group.key))}" title="${escapeHtml(tr('STMemoryBooks_Jobs_CancelGroupHelp', 'Cancel the queued and paused runs in this group. A run already in progress keeps going.'))}">${escapeHtml(tr('STMemoryBooks_Jobs_CancelGroup', 'Cancel waiting'))}</button></div>` : ''}
+            </div>
+            ${expanded ? `<div class="stmb-jobs-group-rows">${group.jobs.map(job => renderJobRow(job, store)).join('')}</div>` : ''}
+        </div>`;
+}
+
 function renderStmbJobsUi() {
     if (!jobsUiInitialized || !jobsRows || !jobsSummary || !topBarButton || !topBarBadge || !jobsActions) {
         return;
@@ -971,52 +1303,17 @@ function renderStmbJobsUi() {
     }
 
     const currentRowsStore = jobStores.get(getStmbChatKey());
-    jobsRows.innerHTML = jobsViewSort.order(rows, {
+    const orderedRows = jobsViewSort.order(rows, {
         title: getJobLabel,
         status: getJobStateLabel,
-    }).map(job => {
-        const canReview = job.state === 'needs_review' || job.state === 'awaiting_approval';
-        const canCancel = ACTIVE_STATES.has(String(job.state)) && job.state !== 'needs_review';
-        // A run that already went back into the queue as an automatic retry is not retried again by hand.
-        const canRetry = ['failed', 'blocked', 'canceled'].includes(String(job.state)) && !job.autoRetried;
-        const attrs = canReview ? ` data-action="open-approval" data-job-id="${escapeHtml(job.id)}" tabindex="0"` : '';
-        const action = canCancel
-            ? `<button type="button" class="menu_button stmb-jobs-row-action" data-action="cancel-job" data-job-id="${escapeHtml(job.id)}">${escapeHtml(tr('STMemoryBooks_Jobs_Cancel', 'Cancel'))}</button>`
-            : canRetry
-                ? String(job.type || '') === 'memory'
-                    ? `<button type="button" class="menu_button stmb-jobs-row-action" data-action="retry-all" data-job-id="${escapeHtml(job.id)}">${escapeHtml(tr('STMemoryBooks_Jobs_RetryAll', 'Retry All'))}</button>
-                       <button type="button" class="menu_button stmb-jobs-row-action" data-action="retry-memory" data-job-id="${escapeHtml(job.id)}">${escapeHtml(tr('STMemoryBooks_Jobs_RetryMemory', 'Retry Memory'))}</button>`
-                    : `<button type="button" class="menu_button stmb-jobs-row-action" data-action="retry-job" data-job-id="${escapeHtml(job.id)}">${escapeHtml(tr('STMemoryBooks_Jobs_Retry', 'Retry'))}</button>`
-                : '';
-        const pausesLane = canRetry && Boolean(findHeldLaneForBlocker(currentRowsStore, job.id));
-        const laneActions = pausesLane
-            ? `<button type="button" class="menu_button stmb-jobs-row-action" data-action="skip-lane" data-job-id="${escapeHtml(job.id)}" title="${escapeHtml(tr('STMemoryBooks_Jobs_SkipLaneHelp', 'Run the paused later runs without retrying this one'))}">${escapeHtml(tr('STMemoryBooks_Jobs_SkipLane', 'Skip'))}</button>
-               <button type="button" class="menu_button stmb-jobs-row-action" data-action="cancel-lane" data-job-id="${escapeHtml(job.id)}">${escapeHtml(tr('STMemoryBooks_Jobs_CancelLane', 'Cancel paused'))}</button>`
-            : '';
-        const heldNote = job.state === 'held'
-            ? tr('STMemoryBooks_Jobs_HeldNote', 'Waiting until an earlier run of this side prompt is retried, skipped, or canceled.')
-            : job.autoRetryAttempt > 0
-                ? tr('STMemoryBooks_Jobs_AutoRetryNote', 'Automatic retry {{attempt}} of {{limit}}', { attempt: job.autoRetryAttempt, limit: job.autoRetryLimit })
-                : '';
-        const messageRange = formatMessageRange(job);
-        return `
-            <div class="stmb-jobs-row ${getStateToneClass(job)}"${attrs}>
-                <div class="stmb-jobs-row-main">
-                    <div class="stmb-jobs-row-header">
-                        <span class="stmb-jobs-row-icon"></span>
-                        <strong>${escapeHtml(getJobLabel(job))}</strong>
-                        <span class="stmb-jobs-row-status">${escapeHtml(getJobStateLabel(job))}</span>
-                    </div>
-                    ${job.detail ? `<div class="stmb-jobs-row-detail">${escapeHtml(job.detail)}</div>` : ''}
-                    ${job.lorebookName ? `<div class="stmb-jobs-row-meta">${escapeHtml(tr('STMemoryBooks_Jobs_Lorebook', 'Lorebook'))}: ${escapeHtml(job.lorebookName)}</div>` : ''}
-                    ${messageRange ? `<div class="stmb-jobs-row-meta">${escapeHtml(messageRange)}</div>` : ''}
-                    ${formatElapsed(job) ? `<div class="stmb-jobs-row-meta">${escapeHtml(formatElapsed(job))}</div>` : ''}
-                    ${heldNote ? `<div class="stmb-jobs-row-meta">${escapeHtml(heldNote)}</div>` : ''}
-                    ${job.error?.message ? `<div class="stmb-jobs-row-error">${escapeHtml(job.error.message)}</div>` : ''}
-                </div>
-                ${action || laneActions ? `<div class="stmb-jobs-row-actions">${action}${laneActions}</div>` : ''}
-            </div>`;
-    }).join('');
+    });
+    jobsRows.innerHTML = groupJobRows(orderedRows, {
+        keyFor: getJobGroupKey,
+        // Runs that need the user's attention stay on their own card where their buttons can be seen.
+        canGroup: job => !needsOwnJobCard(job, currentRowsStore),
+    }).map(entry => (entry.kind === 'group'
+        ? renderJobGroup(entry, currentRowsStore)
+        : renderJobRow(entry.job, currentRowsStore))).join('');
 
     const currentStore = jobStores.get(getStmbChatKey());
     const reviewJob = getRunningJobs(currentStore).find(job => job.state === 'needs_review') || null;
@@ -1059,6 +1356,33 @@ function findMutableJob(jobId) {
     return null;
 }
 
+/** Cancels the queued and paused runs of one job group. Runs in progress are left alone. */
+function cancelWaitingJobsInGroup(store, groupKey) {
+    const inGroup = job => getJobGroupKey(cloneJobForView(job)) === groupKey;
+    const canceled = [];
+    store.queue = store.queue.filter(job => {
+        if (!inGroup(job)) return true;
+        canceled.push(job);
+        return false;
+    });
+    for (const [lane, entry] of [...getHeldLanes(store).entries()]) {
+        const keep = entry.jobs.filter(job => !inGroup(job));
+        canceled.push(...entry.jobs.filter(inGroup));
+        if (keep.length === 0) getHeldLanes(store).delete(lane);
+        else entry.jobs = keep;
+    }
+    for (const job of canceled) {
+        job.cancelled = true;
+        job.state = 'canceled';
+        delete job.heldBy;
+        job.finishedAt = Date.now();
+        job.updatedAt = job.finishedAt;
+        store.recentHistory.unshift(job);
+    }
+    if (canceled.length > 0) trimRecentHistory(store);
+    return canceled.length;
+}
+
 function handlePanelClick(event) {
     const target = event.target.closest?.('[data-action]');
     if (!target) return;
@@ -1070,6 +1394,28 @@ function handlePanelClick(event) {
                 !TERMINAL_STATES.has(String(job.state || '')) || Boolean(findHeldLaneForBlocker(store, job.id))
             ));
             touchStore(store);
+        }
+        return;
+    }
+    if (action === 'toggle-group' || action === 'cancel-group') {
+        let groupKey = '';
+        try {
+            groupKey = decodeURIComponent(String(target.dataset.groupKey || ''));
+        } catch {
+            return;
+        }
+        if (!groupKey) return;
+        if (action === 'toggle-group') {
+            if (expandedJobGroups.has(groupKey)) expandedJobGroups.delete(groupKey);
+            else expandedJobGroups.add(groupKey);
+            renderStmbJobsUi();
+        } else {
+            const chatKey = getStmbChatKey();
+            const store = jobStores.get(chatKey);
+            if (store && cancelWaitingJobsInGroup(store, groupKey) > 0) {
+                touchStore(store);
+                runNextJob(chatKey).catch(error => console.warn(`${MODULE_NAME}: queue runner failed`, error));
+            }
         }
         return;
     }
@@ -1234,6 +1580,7 @@ export function initStmbJobsIfTopInfoBarEnabled() {
     jobsRenderTimer = jobsRenderTimer || setInterval(renderStmbJobsUi, 1000);
     jobsUiInitialized = true;
     jobsEnabled = true;
+    startQueuePersistence();
     renderStmbJobsUi();
     return true;
 }

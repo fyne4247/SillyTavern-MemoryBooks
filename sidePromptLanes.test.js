@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { readFileSync } from 'node:fs';
 import * as lanePolicy from './sidePromptLanePolicy.js';
+import * as queuePolicy from './stmbJobQueuePolicy.js';
 import * as retryPolicy from './stmbJobRetryPolicy.js';
 
 function jobsHarness({ limit = 7 } = {}) {
@@ -13,6 +14,7 @@ function jobsHarness({ limit = 7 } = {}) {
         .replace(/^import[\s\S]*?;\r?\n/gm, '').replace(/^export /gm, '');
     const deps = {
         ...lanePolicy, ...retryPolicy,
+        ...queuePolicy,
         POPUP_RESULT: { CUSTOM1: 1001 }, structuredClone, console, setTimeout, clearTimeout, AbortController,
         translate: fallback => fallback,
         createViewSort: () => ({ field: null, direction: 1, order: rows => rows, reset() {} }),

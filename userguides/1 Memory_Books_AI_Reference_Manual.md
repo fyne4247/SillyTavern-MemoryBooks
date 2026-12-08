@@ -2024,6 +2024,26 @@ When a lane run fails, is blocked, or is canceled while later runs of that lane 
 
 A Side Prompt's **Automatic retries for a failed run** setting (0–5, default 0 = off) reruns a failed queued run before pausing its lane. Each retry goes to the front of that Side Prompt's lane and waits 5 seconds times the attempt number (5 s, 10 s, …) before starting, so later runs of that Side Prompt stay behind it while other Side Prompts continue. Only failures are retried; blocked, Needs Review, and canceled runs are not. The failed attempt stays in the drawer without its own Retry button, and the retry row shows **Automatic retry N of M**. When the retries run out, the lane pauses as described above; a manual **Retry** then starts a fresh set of automatic retries. Automatic retry needs the job queue.
 
+### Side Prompt catch-up
+
+`/sideprompt-catchup` queues the runs an interval Side Prompt missed: one run per interval, from the Side Prompt's checkpoint (`STMB_sp_<key>_lastMsgId`, or the highest processed message when it has none) to the last message. Each chunk ends on the message that brings its visible (non-hidden) count to the interval, matching where the interval trigger would have fired. The runs form one lane, so each builds on the report the run before it saved.
+
+- `/sideprompt-catchup` catches up every interval Side Prompt the chat uses (its automatic set, or every enabled interval Side Prompt).
+- `/sideprompt-catchup "Name"` (quotes optional) catches up one. A Side Prompt without an interval trigger must allow manual runs and needs `interval=N`; Side Prompts with runtime macros cannot be caught up.
+- `interval=N` overrides the interval; `X-Y` replaces the checkpoint-to-end range.
+
+Without a range, the messages after the last full interval are left for the interval trigger; with a range, or for a Side Prompt without an interval trigger, the last shorter chunk is included. A Side Prompt that already has runs queued, running, or paused is skipped, and the interval trigger does not queue a Side Prompt that already has runs in the queue. Catch-up needs the job queue. **How many previous memories to include** uses the most recent Memories, not those near each chunk.
+
+### Grouped runs
+
+Two or more runs of the same Side Prompt (or other jobs with the same title) show as one collapsible card with run counts by status and the run in progress, or the next queued run. **Show runs** lists each run; **Cancel waiting** cancels the group's queued and paused runs and leaves a running one alone. Runs that need attention (Needs Review, failed, blocked, or the run that paused a lane) keep their own card so their buttons stay visible.
+
+### Reload and closing the tab
+
+While any job is queued or running, closing or reloading the tab asks for confirmation.
+
+Queued, paused, and running Side Prompt jobs are saved to the browser's IndexedDB and resumed when the page is opened again. Memory, consolidation, Memory Assistance, and regeneration jobs are not saved, and neither is an in-progress Side Prompt batch (after-Memory Side Prompts run together). A run that was in progress is rerun unless its entry shows it saved before the page closed. API keys are not stored; a resumed run takes the key from the matching saved Memory Books profile. Only one tab owns the saved queue; a second tab open at the same time neither saves nor resumes it.
+
 New runs of a paused Side Prompt wait behind the paused runs. **Dismiss completed** keeps the run that paused a lane until it is retried, skipped, or its paused runs are canceled. Stop and chat rollback cancel paused runs along with the rest of the queue.
 
 Consolidation saves record a checkpoint in extension settings before writing each accepted summary. A summary and its source-disable changes are saved together. Retry checks the live Memory Book for the checkpoint marker before writing, so a confirmed summary is reused instead of duplicated. After a reload, **Consolidation recovery** in the extension menu lists unfinished checkpoints and offers **Resume** and **Review details**. A changed source, edited summary, duplicate marker, or unconfirmed save is marked **Needs Review** and is never replayed automatically; after checking the Memory Book, **Dismiss after review** removes the checkpoint notice without changing the book. This uses ST's settings and lorebook APIs; it does not provide a server transaction.
@@ -2359,6 +2379,7 @@ Process an existing long chat in consecutive chunks.
 /sideprompt "Name" {{macro}}="value" [X-Y]
 /sideprompt-set "Set Name" [X-Y]
 /sideprompt-macroset "Set Name" {{macro}}="value" [X-Y]
+/sideprompt-catchup ["Name"] [interval=N] [X-Y]
 /sideprompt-on "Name" | all
 /sideprompt-off "Name" | all
 ```

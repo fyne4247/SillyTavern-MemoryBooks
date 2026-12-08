@@ -737,6 +737,35 @@ p.stmb-help-drawer-copy {
     gap: 8px;
 }
 
+.stmb-jobs-group {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    border-radius: 8px;
+    border: 1px solid transparent;
+}
+
+.stmb-jobs-group > .stmb-jobs-group-header {
+    border: 0;
+}
+
+.stmb-jobs-group-toggle {
+    width: auto;
+    min-width: 0;
+    margin: 0;
+    padding: 2px 6px;
+    color: inherit;
+}
+
+.stmb-jobs-group-rows {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 0 6px 6px 18px;
+    /* Each run sets its own tone; do not inherit the group's. */
+    color: var(--SmartThemeBodyColor);
+}
+
 .stmb-jobs-row-icon {
     width: 10px;
     height: 10px;

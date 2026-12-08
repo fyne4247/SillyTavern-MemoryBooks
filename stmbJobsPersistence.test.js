@@ -1,0 +1,112 @@
+// Copyright (C) 2024–2026 Aiko Hanasaki
+// SPDX-License-Identifier: AGPL-3.0-only
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import vm from 'node:vm';
+import { readFileSync } from 'node:fs';
+import * as lanePolicy from './sidePromptLanePolicy.js';
+import * as retryPolicy from './stmbJobRetryPolicy.js';
+import * as queuePolicy from './stmbJobQueuePolicy.js';
+
+/** A jobs module with an in-memory localforage, owning the saved queue like the only open tab. */
+function jobsHarness(saved) {
+    const source = readFileSync(new URL('./stmbJobs.js', import.meta.url), 'utf8')
+        .replace(/^import[\s\S]*?;\r?\n/gm, '').replace(/^export /gm, '');
+    const deps = {
+        ...lanePolicy, ...retryPolicy, ...queuePolicy,
+        POPUP_RESULT: { CUSTOM1: 1001 }, structuredClone, console, setTimeout, clearTimeout, AbortController,
+        translate: fallback => fallback,
+        createViewSort: () => ({ field: null, direction: 1, order: rows => rows, reset() {} }),
+        extension_settings: { STMemoryBooks: { moduleSettings: { sidePromptsMaxConcurrent: 2 } } },
+        guardPendingProgress: () => false,
+        isProgressChatLoaded: () => true,
+        document: { getElementById: () => ({}) },
+        getContext: () => ({ characterId: 0, chatId: 'A', characters: [{ avatar: 'A.png', chat: 'A', name: 'A' }] }),
+        localforage: {
+            async getItem(key) { return saved.get(key) ?? null; },
+            async setItem(key, value) { saved.set(key, structuredClone(value)); },
+            async removeItem(key) { saved.delete(key); },
+        },
+    };
+    return vm.runInNewContext(`(function () { ${source}
+        jobsEnabled = true;
+        queueOwner = true;
+        const store = () => jobStores.get(getStmbChatKey());
+        const click = dataset => handlePanelClick({ target: { closest: () => ({ dataset }) } });
+        return { enqueueStmbJob, registerStmbJobExecutor, restorePersistedQueue, persistQueueNow, store, click,
+            hasActiveStmbSidePromptLane, getJobGroupKey, cloneJobForView, getStmbChatKey,
+            setRestored: value => { queueRestored = value; } };
+    })()`, deps);
+}
+
+const tracker = (name, range) => ({
+    type: 'sidePrompt',
+    title: name,
+    detail: `Messages ${range}`,
+    payload: { lorebookName: 'Book', unifiedTitle: name, tpl: { settings: {} }, conn: { api: 'openai', apiKey: 'secret' } },
+});
+
+const flush = () => new Promise(resolve => setImmediate(resolve));
+
+test('queued side prompt runs survive a reload and start again in order', async () => {
+    const saved = new Map();
+    const before = jobsHarness(saved);
+    await before.restorePersistedQueue();
+    before.registerStmbJobExecutor('sidePrompt', () => new Promise(() => {}));
+    for (const range of ['0-9', '10-19', '20-29']) before.enqueueStmbJob(tracker('Assess', range));
+    before.enqueueStmbJob({ type: 'memory', title: 'not persisted' });
+    before.persistQueueNow();
+    await flush();
+    assert.equal(JSON.stringify([...saved.values()]).includes('secret'), false);
+
+    const after = jobsHarness(saved);
+    const started = [];
+    after.registerStmbJobExecutor('sidePrompt', job => { started.push(job.detail); return new Promise(() => {}); });
+    await after.restorePersistedQueue();
+    await flush();
+    // The first run was in progress when the page closed; it runs again first, marked so it can check it saved.
+    assert.deepEqual(started, ['Messages 0-9']);
+    const running = after.store().runningJobs[0];
+    assert.ok(running.payload.resumedFromRunningAt > 0);
+    assert.deepEqual(Array.from(after.store().queue, job => job.detail), ['Messages 10-19', 'Messages 20-29']);
+    assert.ok(after.store().queue.every(job => job.restoredAt > 0));
+    assert.equal(after.store().queue.some(job => job.type === 'memory'), false);
+});
+
+test('nothing is written before the saved queue has been read', async () => {
+    const saved = new Map([['STMemoryBooks_jobQueue', { version: 1, savedAt: 1, stores: {} }]]);
+    const api = jobsHarness(saved);
+    api.setRestored(false);
+    api.registerStmbJobExecutor('sidePrompt', () => new Promise(() => {}));
+    api.enqueueStmbJob(tracker('Assess', '0-9'));
+    api.persistQueueNow();
+    await flush();
+    assert.deepEqual(saved.get('STMemoryBooks_jobQueue').stores, {});
+});
+
+test('a lane with queued runs is reported active, so the interval trigger does not queue it again', async () => {
+    const api = jobsHarness(new Map());
+    await api.restorePersistedQueue();
+    api.registerStmbJobExecutor('sidePrompt', () => new Promise(() => {}));
+    const chatKey = api.getStmbChatKey();
+    assert.equal(api.hasActiveStmbSidePromptLane(chatKey, 'Book', 'Assess'), false);
+    api.enqueueStmbJob(tracker('Assess', '0-9'));
+    assert.equal(api.hasActiveStmbSidePromptLane(chatKey, 'Book', 'Assess'), true);
+    assert.equal(api.hasActiveStmbSidePromptLane(chatKey, 'Book', 'Plot'), false);
+});
+
+test('canceling a group cancels its waiting runs and leaves the running one and other groups', async () => {
+    const api = jobsHarness(new Map());
+    await api.restorePersistedQueue();
+    api.registerStmbJobExecutor('sidePrompt', () => new Promise(() => {}));
+    for (const range of ['0-9', '10-19', '20-29']) api.enqueueStmbJob(tracker('Assess', range));
+    api.enqueueStmbJob(tracker('Plot', '0-9'));
+    api.enqueueStmbJob(tracker('Plot', '10-19'));
+    await flush();
+    const key = api.getJobGroupKey(api.cloneJobForView(api.store().runningJobs[0]));
+    api.click({ action: 'cancel-group', groupKey: encodeURIComponent(key) });
+    assert.deepEqual(Array.from(api.store().runningJobs, job => `${job.title} ${job.detail}`), ['Assess Messages 0-9', 'Plot Messages 0-9']);
+    assert.deepEqual(Array.from(api.store().queue, job => `${job.title} ${job.detail}`), ['Plot Messages 10-19']);
+    assert.deepEqual(Array.from(api.store().recentHistory, job => job.state), ['canceled', 'canceled']);
+});

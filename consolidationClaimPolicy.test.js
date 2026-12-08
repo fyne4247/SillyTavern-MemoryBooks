@@ -48,8 +48,10 @@ test('the job snapshot lists queued and running consolidations with their source
         .replace(/^import[\s\S]*?;\r?\n/gm, '').replace(/^export /gm, '');
     // stmbJobs.js imports the side prompt lane policy when that feature is present.
     const lanePolicy = await import('./sidePromptLanePolicy.js').catch(() => ({}));
+    const queuePolicy = await import('./stmbJobQueuePolicy.js').catch(() => ({}));
     const deps = {
         ...lanePolicy,
+        ...queuePolicy,
         POPUP_RESULT: { CUSTOM1: 1001 }, structuredClone, console, setTimeout, clearTimeout, AbortController,
         translate: fallback => fallback,
         createViewSort: () => ({ field: null, direction: 1, order: rows => rows, reset() {} }),
