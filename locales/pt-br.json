@@ -1619,7 +1619,7 @@
   "STMemoryBooks_SidePromptCatchup_BadInterval": "interval deve ser um número inteiro igual ou maior que 1.",
   "STMemoryBooks_SidePromptCatchup_NeedsMacros": "O prompt lateral \"{{name}}\" precisa de macros de execução ({{macros}}) que a recuperação não consegue preencher. Execute-o com /sideprompt.",
   "STMemoryBooks_SidePromptCatchup_NeedsQueue": "/sideprompt-catchup precisa da fila de tarefas dos Livros de Memória. Instale ou ative o Chat Top Bar.",
-  "STMemoryBooks_SidePromptCatchup_NoneEnabled": "Nenhum prompt lateral por intervalo está ativado neste chat. Informe um nome para recuperá-lo: /sideprompt-catchup \"Nome\" interval=N",
+  "STMemoryBooks_SidePromptCatchup_NoneEnabled": "Nenhum prompt lateral por intervalo ou após memória está ativado neste chat. Informe um nome para recuperá-lo: /sideprompt-catchup \"Nome\" interval=N",
   "STMemoryBooks_SidePromptCatchup_NothingQueued": "Recuperação de prompts laterais: nada para colocar na fila.",
   "STMemoryBooks_SidePromptCatchup_Queued": "A recuperação de prompts laterais colocou {{count}} execução(ões) na fila.",
   "STMemoryBooks_SidePromptCatchup_QueuedLine": "{{name}}: {{count}} execução(ões)",
@@ -1629,7 +1629,8 @@
   "STMemoryBooks_SidePromptCatchup_SkipQueued": "{{name}}: já tem execuções na fila",
   "STMemoryBooks_SidePromptCatchup_SkipStopped": "{{name}}: parou nas mensagens {{start}}-{{end}} ({{error}})",
   "STMemoryBooks_SidePromptCatchup_SkipUpToDate": "{{name}}: em dia",
+  "STMemoryBooks_SidePromptCatchup_SkipNoMemories": "{{name}}: nenhum lorebook de memórias para ler os intervalos das memórias",
   "STMemoryBooks_Slash_SidePromptCatchup_ArgDesc": "Nome do prompt lateral (opcional), opcionalmente seguido de um intervalo X-Y",
-  "STMemoryBooks_Slash_SidePromptCatchup_ArgIntervalDesc": "Mensagens visíveis por execução (padrão: o intervalo próprio do prompt lateral)",
-  "STMemoryBooks_Slash_SidePromptCatchup_Help": "Coloca na fila as execuções que os prompts laterais por intervalo perderam, uma por intervalo a partir de cada ponto de controle. Sem nome, recupera todos os prompts laterais por intervalo deste chat. Uso: /sideprompt-catchup [\"Nome\"] [interval=N] [X-Y]"
+  "STMemoryBooks_Slash_SidePromptCatchup_ArgIntervalDesc": "Mensagens visíveis por execução (padrão: o intervalo próprio do prompt lateral, ou uma execução por memória para prompts laterais após memória)",
+  "STMemoryBooks_Slash_SidePromptCatchup_Help": "Coloca na fila as execuções que os prompts laterais perderam desde o ponto de controle: os por intervalo, uma por intervalo; os após memória, uma por memória salva (ou a cada N mensagens com interval=N). Sem nome, recupera todos os prompts laterais por intervalo e após memória deste chat. Uso: /sideprompt-catchup [\"Nome\"] [interval=N] [X-Y]"
 }

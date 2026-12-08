@@ -79,3 +79,29 @@ export function parseSidePromptCatchupArgs(raw = '') {
     const name = (quoted ? quoted[2] : text).trim();
     return { name, range, interval, error: null };
 }
+
+/**
+ * The message ranges of this chat's saved memories that an after-memory side prompt has not yet
+ * covered: memories that end at or after `start` and at or before `end`, in chat order. Memories
+ * saved from another chat into a shared lorebook are left out.
+ * @param {object[]} entries lorebook entries
+ * @param {{ chatId?: string, start: number, end: number }} options
+ * @returns {Array<{start: number, end: number}>}
+ */
+export function collectMemoryCatchupRanges(entries = [], { chatId = '', start = 0, end = Infinity } = {}) {
+    const seen = new Set();
+    const ranges = [];
+    for (const entry of entries) {
+        if (entry?.stmemorybooks !== true) continue;
+        const from = entry.STMB_start;
+        const to = entry.STMB_end;
+        if (!Number.isInteger(from) || !Number.isInteger(to) || to < from) continue;
+        if (chatId && entry.STMB_chatId && String(entry.STMB_chatId) !== String(chatId)) continue;
+        if (to < start || to > end) continue;
+        const key = `${from}-${to}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        ranges.push({ start: from, end: to });
+    }
+    return ranges.sort((a, b) => (a.start - b.start) || (a.end - b.end));
+}

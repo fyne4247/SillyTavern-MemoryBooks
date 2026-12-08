@@ -1622,7 +1622,7 @@
   "STMemoryBooks_SidePromptCatchup_BadInterval": "interval은 1 이상의 정수여야 합니다.",
   "STMemoryBooks_SidePromptCatchup_NeedsMacros": "사이드 프롬프트 \"{{name}}\"에는 캐치업이 채울 수 없는 런타임 매크로({{macros}})가 필요합니다. 대신 /sideprompt로 실행하세요.",
   "STMemoryBooks_SidePromptCatchup_NeedsQueue": "/sideprompt-catchup에는 메모리 북 작업 대기열이 필요합니다. Chat Top Bar를 설치하거나 활성화하세요.",
-  "STMemoryBooks_SidePromptCatchup_NoneEnabled": "이 채팅에 활성화된 간격 사이드 프롬프트가 없습니다. 캐치업할 이름을 지정하세요: /sideprompt-catchup \"이름\" interval=N",
+  "STMemoryBooks_SidePromptCatchup_NoneEnabled": "이 채팅에 활성화된 간격 또는 메모리 후 사이드 프롬프트가 없습니다. 캐치업할 이름을 지정하세요: /sideprompt-catchup \"이름\" interval=N",
   "STMemoryBooks_SidePromptCatchup_NothingQueued": "사이드 프롬프트 캐치업: 대기열에 추가할 항목이 없습니다.",
   "STMemoryBooks_SidePromptCatchup_Queued": "사이드 프롬프트 캐치업이 {{count}}회 실행을 대기열에 추가했습니다.",
   "STMemoryBooks_SidePromptCatchup_QueuedLine": "{{name}}: {{count}}회",
@@ -1632,7 +1632,8 @@
   "STMemoryBooks_SidePromptCatchup_SkipQueued": "{{name}}: 이미 대기열에 실행이 있음",
   "STMemoryBooks_SidePromptCatchup_SkipStopped": "{{name}}: 메시지 {{start}}-{{end}}에서 중지됨 ({{error}})",
   "STMemoryBooks_SidePromptCatchup_SkipUpToDate": "{{name}}: 최신 상태",
+  "STMemoryBooks_SidePromptCatchup_SkipNoMemories": "{{name}}: 메모리 범위를 읽을 메모리 로어북이 없음",
   "STMemoryBooks_Slash_SidePromptCatchup_ArgDesc": "사이드 프롬프트 이름(선택), 선택적으로 X-Y 범위가 뒤따름",
-  "STMemoryBooks_Slash_SidePromptCatchup_ArgIntervalDesc": "실행당 표시 메시지 수 (기본값: 사이드 프롬프트 자체 간격)",
-  "STMemoryBooks_Slash_SidePromptCatchup_Help": "간격 사이드 프롬프트가 놓친 실행을 각 체크포인트부터 간격마다 하나씩 대기열에 추가합니다. 이름을 생략하면 이 채팅의 모든 간격 사이드 프롬프트를 캐치업합니다. 사용법: /sideprompt-catchup [\"이름\"] [interval=N] [X-Y]"
+  "STMemoryBooks_Slash_SidePromptCatchup_ArgIntervalDesc": "실행당 표시 메시지 수 (기본값: 사이드 프롬프트 자체 간격, 메모리 후 사이드 프롬프트는 메모리마다 한 번)",
+  "STMemoryBooks_Slash_SidePromptCatchup_Help": "사이드 프롬프트가 체크포인트 이후 놓친 실행을 대기열에 추가합니다. 간격 사이드 프롬프트는 간격마다 한 번, 메모리 후 사이드 프롬프트는 저장된 메모리마다 한 번(interval=N이면 N개 메시지마다)입니다. 이름을 생략하면 이 채팅의 모든 간격 및 메모리 후 사이드 프롬프트를 캐치업합니다. 사용법: /sideprompt-catchup [\"이름\"] [interval=N] [X-Y]"
 }

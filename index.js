@@ -12630,14 +12630,14 @@ function registerSlashCommands() {
     callback: handleSidePromptCatchupCommand,
     rawQuotes: true,
     helpString: translate(
-      'Queue the runs that interval side prompts missed, one per interval from each checkpoint. With no name, catches up every interval side prompt of this chat. Usage: /sideprompt-catchup ["Name"] [interval=N] [X-Y]',
+      'Queue the runs that side prompts missed since their checkpoint: interval side prompts once per interval, after-memory side prompts once per saved memory (or every N messages with interval=N). With no name, catches up every interval and after-memory side prompt of this chat. Usage: /sideprompt-catchup ["Name"] [interval=N] [X-Y]',
       "STMemoryBooks_Slash_SidePromptCatchup_Help",
     ),
     namedArgumentList: [
       SlashCommandNamedArgument.fromProps({
         name: "interval",
         description: translate(
-          "Visible messages per run (default: the side prompt's own interval)",
+          "Visible messages per run (default: the side prompt's own interval, or one run per memory for after-memory side prompts)",
           "STMemoryBooks_Slash_SidePromptCatchup_ArgIntervalDesc",
         ),
         typeList: [ARGUMENT_TYPE.NUMBER],

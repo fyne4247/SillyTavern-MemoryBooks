@@ -1622,7 +1622,7 @@
   "STMemoryBooks_SidePromptCatchup_BadInterval": "interval は 1 以上の整数である必要があります。",
   "STMemoryBooks_SidePromptCatchup_NeedsMacros": "サイドプロンプト「{{name}}」にはランタイムマクロ ({{macros}}) が必要ですが、キャッチアップでは入力できません。代わりに /sideprompt で実行してください。",
   "STMemoryBooks_SidePromptCatchup_NeedsQueue": "/sideprompt-catchup にはメモリーブックのジョブキューが必要です。Chat Top Bar をインストールまたは有効にしてください。",
-  "STMemoryBooks_SidePromptCatchup_NoneEnabled": "このチャットで有効なインターバルのサイドプロンプトはありません。名前を指定してキャッチアップしてください: /sideprompt-catchup \"名前\" interval=N",
+  "STMemoryBooks_SidePromptCatchup_NoneEnabled": "このチャットで有効なインターバルまたはメモリ後のサイドプロンプトはありません。名前を指定してキャッチアップしてください: /sideprompt-catchup \"名前\" interval=N",
   "STMemoryBooks_SidePromptCatchup_NothingQueued": "サイドプロンプトのキャッチアップ: キューに追加するものはありません。",
   "STMemoryBooks_SidePromptCatchup_Queued": "サイドプロンプトのキャッチアップで {{count}} 回の実行をキューに追加しました。",
   "STMemoryBooks_SidePromptCatchup_QueuedLine": "{{name}}: {{count}} 回",
@@ -1632,7 +1632,8 @@
   "STMemoryBooks_SidePromptCatchup_SkipQueued": "{{name}}: すでにキューに実行があります",
   "STMemoryBooks_SidePromptCatchup_SkipStopped": "{{name}}: メッセージ {{start}}-{{end}} で停止しました ({{error}})",
   "STMemoryBooks_SidePromptCatchup_SkipUpToDate": "{{name}}: 最新です",
+  "STMemoryBooks_SidePromptCatchup_SkipNoMemories": "{{name}}: メモリ範囲を読み取るメモリのロアブックがありません",
   "STMemoryBooks_Slash_SidePromptCatchup_ArgDesc": "サイドプロンプト名 (任意)。必要に応じて X-Y 範囲を続けます",
-  "STMemoryBooks_Slash_SidePromptCatchup_ArgIntervalDesc": "1 回の実行あたりの表示メッセージ数 (既定: サイドプロンプト自身のインターバル)",
-  "STMemoryBooks_Slash_SidePromptCatchup_Help": "インターバルのサイドプロンプトが実行しそびれた分を、各チェックポイントからインターバルごとに 1 回ずつキューに追加します。名前を省略すると、このチャットのすべてのインターバルのサイドプロンプトをキャッチアップします。使用方法: /sideprompt-catchup [\"名前\"] [interval=N] [X-Y]"
+  "STMemoryBooks_Slash_SidePromptCatchup_ArgIntervalDesc": "1 回の実行あたりの表示メッセージ数 (既定: サイドプロンプト自身のインターバル。メモリ後のサイドプロンプトはメモリごとに 1 回)",
+  "STMemoryBooks_Slash_SidePromptCatchup_Help": "サイドプロンプトがチェックポイント以降に実行しそびれた分をキューに追加します。インターバルのサイドプロンプトはインターバルごとに 1 回、メモリ後のサイドプロンプトは保存済みメモリごとに 1 回 (interval=N を指定すると N メッセージごと) です。名前を省略すると、このチャットのすべてのインターバルおよびメモリ後のサイドプロンプトをキャッチアップします。使用方法: /sideprompt-catchup [\"名前\"] [interval=N] [X-Y]"
 }

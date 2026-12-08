@@ -1622,7 +1622,7 @@
   "STMemoryBooks_SidePromptCatchup_BadInterval": "interval muss eine ganze Zahl ab 1 sein.",
   "STMemoryBooks_SidePromptCatchup_NeedsMacros": "SidePrompt \"{{name}}\" benötigt Laufzeit-Makros ({{macros}}), die das Nachholen nicht ausfüllen kann. Führe ihn stattdessen mit /sideprompt aus.",
   "STMemoryBooks_SidePromptCatchup_NeedsQueue": "/sideprompt-catchup benötigt die Job-Warteschlange der Memory Books. Installiere oder aktiviere Chat Top Bar.",
-  "STMemoryBooks_SidePromptCatchup_NoneEnabled": "Für diesen Chat sind keine Intervall-Side-Prompts aktiviert. Gib einen Namen an, um ihn nachzuholen: /sideprompt-catchup \"Name\" interval=N",
+  "STMemoryBooks_SidePromptCatchup_NoneEnabled": "Für diesen Chat sind keine Intervall- oder Nach-Erinnerung-Side-Prompts aktiviert. Gib einen Namen an, um ihn nachzuholen: /sideprompt-catchup \"Name\" interval=N",
   "STMemoryBooks_SidePromptCatchup_NothingQueued": "Side-Prompt-Nachholen: nichts in die Warteschlange zu stellen.",
   "STMemoryBooks_SidePromptCatchup_Queued": "Side-Prompt-Nachholen hat {{count}} Durchlauf/Durchläufe in die Warteschlange gestellt.",
   "STMemoryBooks_SidePromptCatchup_QueuedLine": "{{name}}: {{count}} Durchlauf/Durchläufe",
@@ -1632,7 +1632,8 @@
   "STMemoryBooks_SidePromptCatchup_SkipQueued": "{{name}}: hat bereits Durchläufe in der Warteschlange",
   "STMemoryBooks_SidePromptCatchup_SkipStopped": "{{name}}: angehalten bei Nachrichten {{start}}-{{end}} ({{error}})",
   "STMemoryBooks_SidePromptCatchup_SkipUpToDate": "{{name}}: auf dem neuesten Stand",
+  "STMemoryBooks_SidePromptCatchup_SkipNoMemories": "{{name}}: kein Memory-Lorebook, aus dem Erinnerungsbereiche gelesen werden können",
   "STMemoryBooks_Slash_SidePromptCatchup_ArgDesc": "Side-Prompt-Name (optional), optional gefolgt von einem X-Y-Bereich",
-  "STMemoryBooks_Slash_SidePromptCatchup_ArgIntervalDesc": "Sichtbare Nachrichten pro Durchlauf (Standard: das eigene Intervall des Side-Prompts)",
-  "STMemoryBooks_Slash_SidePromptCatchup_Help": "Stellt die Durchläufe in die Warteschlange, die Intervall-Side-Prompts verpasst haben, einen pro Intervall ab dem jeweiligen Checkpoint. Ohne Namen werden alle Intervall-Side-Prompts dieses Chats nachgeholt. Verwendung: /sideprompt-catchup [\"Name\"] [interval=N] [X-Y]"
+  "STMemoryBooks_Slash_SidePromptCatchup_ArgIntervalDesc": "Sichtbare Nachrichten pro Durchlauf (Standard: das eigene Intervall des Side-Prompts bzw. ein Durchlauf pro Erinnerung bei Nach-Erinnerung-Side-Prompts)",
+  "STMemoryBooks_Slash_SidePromptCatchup_Help": "Stellt die Durchläufe in die Warteschlange, die Side-Prompts seit ihrem Checkpoint verpasst haben: Intervall-Side-Prompts einmal pro Intervall, Nach-Erinnerung-Side-Prompts einmal pro gespeicherter Erinnerung (oder alle N Nachrichten mit interval=N). Ohne Namen werden alle Intervall- und Nach-Erinnerung-Side-Prompts dieses Chats nachgeholt. Verwendung: /sideprompt-catchup [\"Name\"] [interval=N] [X-Y]"
 }

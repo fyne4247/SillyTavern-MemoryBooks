@@ -1622,7 +1622,7 @@
   "STMemoryBooks_SidePromptCatchup_BadInterval": "interval doit être un nombre entier supérieur ou égal à 1.",
   "STMemoryBooks_SidePromptCatchup_NeedsMacros": "Le side prompt \"{{name}}\" nécessite des macros d’exécution ({{macros}}) que le rattrapage ne peut pas remplir. Lancez-le plutôt avec /sideprompt.",
   "STMemoryBooks_SidePromptCatchup_NeedsQueue": "/sideprompt-catchup nécessite la file de tâches Memory Book. Installez ou activez Chat Top Bar.",
-  "STMemoryBooks_SidePromptCatchup_NoneEnabled": "Aucun side prompt par intervalle n’est activé pour ce chat. Nommez-en un pour le rattraper : /sideprompt-catchup \"Nom\" interval=N",
+  "STMemoryBooks_SidePromptCatchup_NoneEnabled": "Aucun side prompt par intervalle ou après mémoire n’est activé pour ce chat. Nommez-en un pour le rattraper : /sideprompt-catchup \"Nom\" interval=N",
   "STMemoryBooks_SidePromptCatchup_NothingQueued": "Rattrapage des side prompts : rien à mettre en file d’attente.",
   "STMemoryBooks_SidePromptCatchup_Queued": "Le rattrapage des side prompts a mis {{count}} exécution(s) en file d’attente.",
   "STMemoryBooks_SidePromptCatchup_QueuedLine": "{{name}} : {{count}} exécution(s)",
@@ -1632,7 +1632,8 @@
   "STMemoryBooks_SidePromptCatchup_SkipQueued": "{{name}} : a déjà des exécutions dans la file d’attente",
   "STMemoryBooks_SidePromptCatchup_SkipStopped": "{{name}} : arrêté aux messages {{start}}-{{end}} ({{error}})",
   "STMemoryBooks_SidePromptCatchup_SkipUpToDate": "{{name}} : à jour",
+  "STMemoryBooks_SidePromptCatchup_SkipNoMemories": "{{name}} : aucun lorebook de mémoires où lire les plages des mémoires",
   "STMemoryBooks_Slash_SidePromptCatchup_ArgDesc": "Nom du side prompt (facultatif), éventuellement suivi d’une plage X-Y",
-  "STMemoryBooks_Slash_SidePromptCatchup_ArgIntervalDesc": "Messages visibles par exécution (par défaut : l’intervalle propre du side prompt)",
-  "STMemoryBooks_Slash_SidePromptCatchup_Help": "Met en file d’attente les exécutions manquées par les side prompts par intervalle, une par intervalle depuis chaque point de contrôle. Sans nom, rattrape tous les side prompts par intervalle de ce chat. Utilisation : /sideprompt-catchup [\"Nom\"] [interval=N] [X-Y]"
+  "STMemoryBooks_Slash_SidePromptCatchup_ArgIntervalDesc": "Messages visibles par exécution (par défaut : l’intervalle propre du side prompt, ou une exécution par mémoire pour les side prompts après mémoire)",
+  "STMemoryBooks_Slash_SidePromptCatchup_Help": "Met en file d’attente les exécutions manquées par les side prompts depuis leur point de contrôle : une par intervalle pour les side prompts par intervalle, une par mémoire enregistrée pour les side prompts après mémoire (ou tous les N messages avec interval=N). Sans nom, rattrape tous les side prompts par intervalle et après mémoire de ce chat. Utilisation : /sideprompt-catchup [\"Nom\"] [interval=N] [X-Y]"
 }

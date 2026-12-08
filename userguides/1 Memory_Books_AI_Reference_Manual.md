@@ -2026,13 +2026,16 @@ A Side Prompt's **Automatic retries for a failed run** setting (0–5, default 0
 
 ### Side Prompt catch-up
 
-`/sideprompt-catchup` queues the runs an interval Side Prompt missed: one run per interval, from the Side Prompt's checkpoint (`STMB_sp_<key>_lastMsgId`, or the highest processed message when it has none) to the last message. Each chunk ends on the message that brings its visible (non-hidden) count to the interval, matching where the interval trigger would have fired. The runs form one lane, so each builds on the report the run before it saved.
+`/sideprompt-catchup` queues the runs Side Prompts missed since their checkpoint (`STMB_sp_<key>_lastMsgId`). The runs of one Side Prompt form a lane, so each builds on the report the run before it saved.
 
-- `/sideprompt-catchup` catches up every interval Side Prompt the chat uses (its automatic set, or every enabled interval Side Prompt).
-- `/sideprompt-catchup "Name"` (quotes optional) catches up one. A Side Prompt without an interval trigger must allow manual runs and needs `interval=N`; Side Prompts with runtime macros cannot be caught up.
-- `interval=N` overrides the interval; `X-Y` replaces the checkpoint-to-end range.
+- **Interval Side Prompts** get one run per interval, from the checkpoint (or the highest processed message when there is none) to the last message. Each chunk ends on the message that brings its visible (non-hidden) count to the interval, where the interval trigger would have fired. Without a range, the messages after the last full interval are left for the trigger.
+- **After-memory Side Prompts** get one run per saved Memory of this chat whose range ends after the checkpoint (every Memory, if the Side Prompt has never saved a report), each over that Memory's messages, as if it had run after that Memory. Ranges come from the Memory entries' `STMB_start`/`STMB_end`; Memories saved from another chat into a shared lorebook are skipped.
+- `interval=N` makes any Side Prompt run every N visible messages instead (the last shorter chunk is included for Side Prompts without an interval trigger, or when a range is given).
+- `X-Y` replaces the checkpoint-to-end range: interval chunks cover X-Y, and per-Memory catch-up takes the Memories that end within X-Y.
 
-Without a range, the messages after the last full interval are left for the interval trigger; with a range, or for a Side Prompt without an interval trigger, the last shorter chunk is included. A Side Prompt that already has runs queued, running, or paused is skipped, and the interval trigger does not queue a Side Prompt that already has runs in the queue. Catch-up needs the job queue. **How many previous memories to include** uses the most recent Memories, not those near each chunk.
+Without a name, the command covers every interval and after-memory Side Prompt the chat uses (its automatic set, or every enabled one). `/sideprompt-catchup "Name"` (quotes optional) covers one; a named Side Prompt with neither trigger must allow manual runs and needs `interval=N`. Side Prompts with runtime macros cannot be caught up. `interval=N` may be written before or after the other text.
+
+A Side Prompt that already has runs queued, running, or paused is skipped, and the interval trigger does not queue a Side Prompt that already has runs in the queue. Catch-up needs the job queue. **How many previous memories to include** uses the most recent Memories, not those near each run.
 
 ### Grouped runs
 

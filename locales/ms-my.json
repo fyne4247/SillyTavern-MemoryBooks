@@ -1622,7 +1622,7 @@
   "STMemoryBooks_SidePromptCatchup_BadInterval": "interval mestilah nombor bulat 1 atau lebih.",
   "STMemoryBooks_SidePromptCatchup_NeedsMacros": "Prom sampingan \"{{name}}\" memerlukan makro masa jalan ({{macros}}) yang tidak dapat diisi oleh catch-up. Jalankannya dengan /sideprompt.",
   "STMemoryBooks_SidePromptCatchup_NeedsQueue": "/sideprompt-catchup memerlukan baris gilir tugas Buku Memori. Pasang atau dayakan Chat Top Bar.",
-  "STMemoryBooks_SidePromptCatchup_NoneEnabled": "Tiada prom sampingan selang yang didayakan untuk sembang ini. Namakan satu untuk mengejarnya: /sideprompt-catchup \"Nama\" interval=N",
+  "STMemoryBooks_SidePromptCatchup_NoneEnabled": "Tiada prom sampingan selang atau selepas memori yang didayakan untuk sembang ini. Namakan satu untuk mengejarnya: /sideprompt-catchup \"Nama\" interval=N",
   "STMemoryBooks_SidePromptCatchup_NothingQueued": "Catch-up prom sampingan: tiada apa untuk dimasukkan ke baris gilir.",
   "STMemoryBooks_SidePromptCatchup_Queued": "Catch-up prom sampingan memasukkan {{count}} larian ke baris gilir.",
   "STMemoryBooks_SidePromptCatchup_QueuedLine": "{{name}}: {{count}} larian",
@@ -1632,7 +1632,8 @@
   "STMemoryBooks_SidePromptCatchup_SkipQueued": "{{name}}: sudah mempunyai larian dalam baris gilir",
   "STMemoryBooks_SidePromptCatchup_SkipStopped": "{{name}}: berhenti pada mesej {{start}}-{{end}} ({{error}})",
   "STMemoryBooks_SidePromptCatchup_SkipUpToDate": "{{name}}: terkini",
+  "STMemoryBooks_SidePromptCatchup_SkipNoMemories": "{{name}}: tiada Buku Legenda memori untuk membaca julat memori",
   "STMemoryBooks_Slash_SidePromptCatchup_ArgDesc": "Nama prom sampingan (pilihan), diikuti julat X-Y secara pilihan",
-  "STMemoryBooks_Slash_SidePromptCatchup_ArgIntervalDesc": "Mesej kelihatan setiap larian (lalai: selang prom sampingan itu sendiri)",
-  "STMemoryBooks_Slash_SidePromptCatchup_Help": "Memasukkan larian yang terlepas oleh prom sampingan selang ke baris gilir, satu bagi setiap selang dari setiap titik semak. Tanpa nama, mengejar semua prom sampingan selang dalam sembang ini. Penggunaan: /sideprompt-catchup [\"Nama\"] [interval=N] [X-Y]"
+  "STMemoryBooks_Slash_SidePromptCatchup_ArgIntervalDesc": "Mesej kelihatan setiap larian (lalai: selang prom sampingan itu sendiri, atau satu larian bagi setiap memori untuk prom sampingan selepas memori)",
+  "STMemoryBooks_Slash_SidePromptCatchup_Help": "Memasukkan larian yang terlepas oleh prom sampingan sejak titik semaknya ke baris gilir: prom sampingan selang sekali setiap selang, prom sampingan selepas memori sekali bagi setiap memori yang disimpan (atau setiap N mesej dengan interval=N). Tanpa nama, mengejar semua prom sampingan selang dan selepas memori dalam sembang ini. Penggunaan: /sideprompt-catchup [\"Nama\"] [interval=N] [X-Y]"
 }

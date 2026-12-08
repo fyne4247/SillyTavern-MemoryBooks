@@ -1622,7 +1622,7 @@
   "STMemoryBooks_SidePromptCatchup_BadInterval": "interval debe ser un número entero de 1 o más.",
   "STMemoryBooks_SidePromptCatchup_NeedsMacros": "El prompt auxiliar \"{{name}}\" necesita macros de ejecución ({{macros}}) que la puesta al día no puede rellenar. Ejecútalo con /sideprompt.",
   "STMemoryBooks_SidePromptCatchup_NeedsQueue": "/sideprompt-catchup necesita la cola de trabajos de Libros de Memoria. Instala o activa Chat Top Bar.",
-  "STMemoryBooks_SidePromptCatchup_NoneEnabled": "No hay prompts auxiliares por intervalo activados en este chat. Indica uno para ponerlo al día: /sideprompt-catchup \"Nombre\" interval=N",
+  "STMemoryBooks_SidePromptCatchup_NoneEnabled": "No hay prompts auxiliares por intervalo ni tras memoria activados en este chat. Indica uno para ponerlo al día: /sideprompt-catchup \"Nombre\" interval=N",
   "STMemoryBooks_SidePromptCatchup_NothingQueued": "Puesta al día de prompts auxiliares: nada que poner en cola.",
   "STMemoryBooks_SidePromptCatchup_Queued": "La puesta al día de prompts auxiliares puso en cola {{count}} ejecución(es).",
   "STMemoryBooks_SidePromptCatchup_QueuedLine": "{{name}}: {{count}} ejecución(es)",
@@ -1632,7 +1632,8 @@
   "STMemoryBooks_SidePromptCatchup_SkipQueued": "{{name}}: ya tiene ejecuciones en la cola",
   "STMemoryBooks_SidePromptCatchup_SkipStopped": "{{name}}: detenido en los mensajes {{start}}-{{end}} ({{error}})",
   "STMemoryBooks_SidePromptCatchup_SkipUpToDate": "{{name}}: al día",
+  "STMemoryBooks_SidePromptCatchup_SkipNoMemories": "{{name}}: no hay lorebook de memorias del que leer los rangos de las memorias",
   "STMemoryBooks_Slash_SidePromptCatchup_ArgDesc": "Nombre del prompt auxiliar (opcional), seguido opcionalmente de un rango X-Y",
-  "STMemoryBooks_Slash_SidePromptCatchup_ArgIntervalDesc": "Mensajes visibles por ejecución (por defecto: el intervalo propio del prompt auxiliar)",
-  "STMemoryBooks_Slash_SidePromptCatchup_Help": "Pone en cola las ejecuciones que los prompts auxiliares por intervalo se perdieron, una por intervalo desde cada punto de control. Sin nombre, pone al día todos los prompts auxiliares por intervalo de este chat. Uso: /sideprompt-catchup [\"Nombre\"] [interval=N] [X-Y]"
+  "STMemoryBooks_Slash_SidePromptCatchup_ArgIntervalDesc": "Mensajes visibles por ejecución (por defecto: el intervalo propio del prompt auxiliar, o una ejecución por memoria para los prompts auxiliares tras memoria)",
+  "STMemoryBooks_Slash_SidePromptCatchup_Help": "Pone en cola las ejecuciones que los prompts auxiliares se perdieron desde su punto de control: los de intervalo, una por intervalo; los de tras memoria, una por memoria guardada (o cada N mensajes con interval=N). Sin nombre, pone al día todos los prompts auxiliares por intervalo y tras memoria de este chat. Uso: /sideprompt-catchup [\"Nombre\"] [interval=N] [X-Y]"
 }

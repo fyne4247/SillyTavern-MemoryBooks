@@ -34,7 +34,7 @@ import {
     registerStmbJobExecutor,
     withStmbWriteLane,
 } from './stmbJobs.js';
-import { buildSidePromptCatchupChunks, parseSidePromptCatchupArgs } from './sidePromptCatchupPolicy.js';
+import { buildSidePromptCatchupChunks, collectMemoryCatchupRanges, parseSidePromptCatchupArgs } from './sidePromptCatchupPolicy.js';
 import { filterAutomaticSidePromptSetItems, resolveAutomaticSidePromptSet } from './sidePromptSetDefaults.js';
 import {
     buildSidePromptRegenerationSnapshot,
@@ -637,18 +637,18 @@ function getHighestProcessedMessageBaseline() {
     return Number.isFinite(highestProcessed) ? highestProcessed : -1;
 }
 
-function getSidePromptLastMessageId(tpl, existingEntry) {
-    const storedLastMsgId = Number(
-        (existingEntry && existingEntry[`STMB_sp_${tpl.key}_lastMsgId`]) ??
+/** The last message a side prompt's saved report covers, or null when the report has no checkpoint. */
+function getStoredSidePromptLastMessageId(tpl, existingEntry) {
+    const raw = (existingEntry && existingEntry[`STMB_sp_${tpl.key}_lastMsgId`]) ??
         (existingEntry && existingEntry.STMB_score_lastMsgId) ??
-        (existingEntry && existingEntry.STMB_tracker_lastMsgId)
-    );
+        (existingEntry && existingEntry.STMB_tracker_lastMsgId);
+    if (raw === null || raw === undefined || raw === '') return null;
+    const storedLastMsgId = Number(raw);
+    return Number.isFinite(storedLastMsgId) ? storedLastMsgId : null;
+}
 
-    if (Number.isFinite(storedLastMsgId)) {
-        return storedLastMsgId;
-    }
-
-    return getHighestProcessedMessageBaseline();
+function getSidePromptLastMessageId(tpl, existingEntry) {
+    return getStoredSidePromptLastMessageId(tpl, existingEntry) ?? getHighestProcessedMessageBaseline();
 }
 
 /** Serialize direct side-prompt writes and resolve entries from the latest lorebook state. */
@@ -1346,10 +1346,10 @@ function parseManualRange(range) {
 }
 
 /**
- * The interval side prompts for the current chat: the items of its automatic side prompt set,
- * or else every enabled interval template.
+ * The side prompts for the current chat that run on a trigger ('onInterval' or 'onAfterMemory'):
+ * the items of its automatic side prompt set, or else every enabled template with that trigger.
  */
-async function resolveIntervalRunItems() {
+async function resolveAutomaticRunItems(trigger) {
     const sceneContext = getCurrentMemoryBooksContext();
     const sceneMarkers = getSceneMarkers() || {};
     const moduleSettings = extension_settings?.STMemoryBooks?.moduleSettings || {};
@@ -1360,13 +1360,13 @@ async function resolveIntervalRunItems() {
     );
     if (selectedSetKey) {
         const resolvedSet = await resolveSetItemsForRun(selectedSetKey, {}, { allowUnresolved: false });
-        const skipped = getAutomaticSetSkippedItems(resolvedSet.skipped, 'onInterval');
-        logSkippedSetItems(skipped, 'onInterval');
+        const skipped = getAutomaticSetSkippedItems(resolvedSet.skipped, trigger);
+        logSkippedSetItems(skipped, trigger);
         if (!resolvedSet.set) return [];
-        return filterAutomaticSidePromptSetItems(resolvedSet.runnable, 'onInterval');
+        return filterAutomaticSidePromptSetItems(resolvedSet.runnable, trigger);
     }
-    const enabledInterval = await listByTrigger('onInterval');
-    return (enabledInterval || []).map(tpl => ({
+    const enabled = await listByTrigger(trigger);
+    return (enabled || []).map(tpl => ({
         tpl,
         baseTpl: tpl,
         runtimeMacros: {},
@@ -1384,7 +1384,7 @@ export async function evaluateTrackers() {
     const evalEpoch = parentTask.epoch;
     try {
         throwIfStmbStopped(evalEpoch);
-        const intervalRunItems = await resolveIntervalRunItems();
+        const intervalRunItems = await resolveAutomaticRunItems('onInterval');
         if (intervalRunItems.length === 0) return;
 
         const defaultOverrides = resolveSidePromptConnection(null);
@@ -2133,13 +2133,32 @@ export async function runSidePrompt(args) {
 }
 
 /**
- * Queues the runs an interval side prompt missed: one run per interval from its checkpoint to the
- * last message, each reading the report the run before it saved.
- * Usage:
- * - /sideprompt-catchup                      every interval side prompt of this chat
- * - /sideprompt-catchup "Name" [X-Y]         one side prompt, optionally over X-Y
- * - /sideprompt-catchup interval=N ...       N visible messages per run instead of the template's interval
- * Without a range, the messages after the last full interval are left for the interval trigger.
+ * The side prompts a catch-up without a name covers: the chat's interval side prompts, then its
+ * after-memory side prompts, each once.
+ */
+async function resolveCatchupRunItems() {
+    const items = [];
+    const seen = new Set();
+    for (const trigger of ['onInterval', 'onAfterMemory']) {
+        for (const item of await resolveAutomaticRunItems(trigger)) {
+            const key = `${item.tpl?.key || item.tpl?.name}\u0000${JSON.stringify(item.runtimeMacros || {})}`;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            items.push({ ...item, catchupTrigger: trigger });
+        }
+    }
+    return items;
+}
+
+/**
+ * Queues the runs side prompts missed, each run reading the report the run before it saved.
+ * - An interval side prompt runs once per interval from its checkpoint; without a range, the
+ *   messages after the last full interval are left for its trigger.
+ * - An after-memory side prompt runs once per saved memory of this chat past its checkpoint
+ *   (from the first memory if it has never saved a report), over that memory's messages.
+ * - interval=N runs any side prompt every N visible messages instead.
+ * Usage: /sideprompt-catchup ["Name"] [interval=N] [X-Y]; without a name, every interval and
+ * after-memory side prompt of this chat.
  * @param {string} rawArgs
  * @param {{ interval?: number|string|null }} options
  * @returns {Promise<string>} the number of runs queued
@@ -2183,9 +2202,9 @@ export async function runSidePromptCatchup(rawArgs = '', options = {}) {
             return '';
         }
 
-        // What to catch up: the chat's interval side prompts, or the one named.
-        let runItems = await resolveIntervalRunItems();
-        let fallbackKinds = ['tracker'];
+        // What to catch up: the chat's interval and after-memory side prompts, or the one named.
+        let runItems = await resolveCatchupRunItems();
+        let fallbackKinds = null;
         if (parsed.name) {
             const wanted = parsed.name.toLowerCase();
             const matches = runItems.filter(item => (
@@ -2215,14 +2234,17 @@ export async function runSidePromptCatchup(rawArgs = '', options = {}) {
                     ), 'STMemoryBooks');
                     return '';
                 }
-                runItems = [{ tpl, baseTpl: tpl, runtimeMacros: {}, name: tpl.name, set: null, item: null }];
+                runItems = [{
+                    tpl, baseTpl: tpl, runtimeMacros: {}, name: tpl.name, set: null, item: null,
+                    catchupTrigger: tpl?.triggers?.onAfterMemory?.enabled ? 'onAfterMemory' : '',
+                }];
                 fallbackKinds = ['scoreboard', 'plotpoints', 'tracker'];
             }
         }
         if (runItems.length === 0) {
             toastr.info(tr(
                 'STMemoryBooks_SidePromptCatchup_NoneEnabled',
-                'No interval side prompts are enabled for this chat. Name one to catch it up: /sideprompt-catchup "Name" interval=N',
+                'No interval or after-memory side prompts are enabled for this chat. Name one to catch it up: /sideprompt-catchup "Name" interval=N',
             ), 'STMemoryBooks');
             return '';
         }
@@ -2230,6 +2252,7 @@ export async function runSidePromptCatchup(rawArgs = '', options = {}) {
         ensureSidePromptJobExecutorRegistered();
         const defaultOverrides = resolveSidePromptConnection(null);
         const chatKey = getStmbChatKey();
+        let memoryLore = null;
         let queuedTotal = 0;
         const queuedLines = [];
         const skippedLines = [];
@@ -2239,10 +2262,16 @@ export async function runSidePromptCatchup(rawArgs = '', options = {}) {
             const tpl = runItem.tpl;
             const runtimeMacros = runItem.runtimeMacros || {};
             const displayName = runItem.name || tpl.name;
+            // The history titles each trigger already looks up, so catch-up finds the same entry.
+            const itemFallbackKinds = fallbackKinds || (runItem.catchupTrigger === 'onAfterMemory'
+                ? ['plotpoints', 'scoreboard']
+                : ['tracker']);
             const templateInterval = Number(tpl?.triggers?.onInterval?.visibleMessages);
             const hasIntervalTrigger = Number.isFinite(templateInterval) && templateInterval >= 1;
             const interval = intervalOverride ?? (hasIntervalTrigger ? Math.floor(templateInterval) : null);
-            if (!interval) {
+            // An after-memory side prompt with no interval given runs once per saved memory, as it would have.
+            const perMemory = !interval && runItem.catchupTrigger === 'onAfterMemory';
+            if (!interval && !perMemory) {
                 skippedLines.push(tr('STMemoryBooks_SidePromptCatchup_SkipNoInterval', '{{name}}: no interval set; add interval=N', { name: displayName }));
                 continue;
             }
@@ -2267,19 +2296,43 @@ export async function runSidePromptCatchup(rawArgs = '', options = {}) {
             } else {
                 let existing;
                 try {
-                    existing = resolveSidePromptHistory(lore.data, getSidePromptHistory(tpl, runtimeMacros, fallbackKinds)).latest;
+                    existing = resolveSidePromptHistory(lore.data, getSidePromptHistory(tpl, runtimeMacros, itemFallbackKinds)).latest;
                 } catch (err) {
                     if (!reportSidePromptHistoryConflict(err, displayName)) throw err;
                     continue;
                 }
-                start = Math.max(0, getSidePromptLastMessageId(tpl, existing) + 1);
+                // Per memory, a side prompt that never saved a report starts from the first memory.
+                const lastMsgId = perMemory
+                    ? getStoredSidePromptLastMessageId(tpl, existing) ?? -1
+                    : getSidePromptLastMessageId(tpl, existing);
+                start = Math.max(0, lastMsgId + 1);
                 end = currentLast;
             }
 
-            // Without a range, an interval side prompt leaves its last partial interval to its trigger.
-            const { chunks, remainder } = buildSidePromptCatchupChunks(chat, start, end, interval, {
-                includeRemainder: Boolean(parsed.range) || !hasIntervalTrigger,
-            });
+            let chunks;
+            let remainder = 0;
+            if (perMemory) {
+                if (!memoryLore) {
+                    try {
+                        memoryLore = await requireLorebookStrict();
+                    } catch (err) {
+                        console.warn(`${MODULE_NAME}: catch-up could not load the memory lorebook:`, err);
+                        skippedLines.push(tr('STMemoryBooks_SidePromptCatchup_SkipNoMemories', '{{name}}: no memory lorebook to read memory ranges from', { name: displayName }));
+                        continue;
+                    }
+                }
+                const chatRef = getCurrentStmbChatRef();
+                chunks = collectMemoryCatchupRanges(Object.values(memoryLore.data?.entries || {}), {
+                    chatId: String(chatRef?.chatId || chatRef?.fileName || ''),
+                    start,
+                    end,
+                }).filter(range => range.end < chat.length);
+            } else {
+                // Without a range, an interval side prompt leaves its last partial interval to its trigger.
+                ({ chunks, remainder } = buildSidePromptCatchupChunks(chat, start, end, interval, {
+                    includeRemainder: Boolean(parsed.range) || !hasIntervalTrigger,
+                }));
+            }
             if (chunks.length === 0) {
                 skippedLines.push(tr('STMemoryBooks_SidePromptCatchup_SkipUpToDate', '{{name}}: up to date', { name: displayName }));
                 continue;
@@ -2297,7 +2350,7 @@ export async function runSidePromptCatchup(rawArgs = '', options = {}) {
                         loreData: lore.data,
                         compiledScene: compiled,
                         defaultOverrides,
-                        fallbackKinds,
+                        fallbackKinds: itemFallbackKinds,
                         runtimeMacros,
                     });
                 } catch (err) {

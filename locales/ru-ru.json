@@ -1622,7 +1622,7 @@
   "STMemoryBooks_SidePromptCatchup_BadInterval": "interval должен быть целым числом не меньше 1.",
   "STMemoryBooks_SidePromptCatchup_NeedsMacros": "Боковому промпту \"{{name}}\" нужны макросы времени выполнения ({{macros}}), которые догоняющий запуск не может заполнить. Запустите его через /sideprompt.",
   "STMemoryBooks_SidePromptCatchup_NeedsQueue": "Для /sideprompt-catchup нужна очередь задач Книг Памяти. Установите или включите Chat Top Bar.",
-  "STMemoryBooks_SidePromptCatchup_NoneEnabled": "В этом чате нет включённых интервальных боковых промптов. Укажите название, чтобы догнать его: /sideprompt-catchup \"Название\" interval=N",
+  "STMemoryBooks_SidePromptCatchup_NoneEnabled": "В этом чате нет включённых интервальных боковых промптов или боковых промптов после памяти. Укажите название, чтобы догнать его: /sideprompt-catchup \"Название\" interval=N",
   "STMemoryBooks_SidePromptCatchup_NothingQueued": "Догоняющий запуск боковых промптов: нечего ставить в очередь.",
   "STMemoryBooks_SidePromptCatchup_Queued": "Догоняющий запуск боковых промптов поставил в очередь запусков: {{count}}.",
   "STMemoryBooks_SidePromptCatchup_QueuedLine": "{{name}}: запусков: {{count}}",
@@ -1632,7 +1632,8 @@
   "STMemoryBooks_SidePromptCatchup_SkipQueued": "{{name}}: уже есть запуски в очереди",
   "STMemoryBooks_SidePromptCatchup_SkipStopped": "{{name}}: остановлено на сообщениях {{start}}-{{end}} ({{error}})",
   "STMemoryBooks_SidePromptCatchup_SkipUpToDate": "{{name}}: актуально",
+  "STMemoryBooks_SidePromptCatchup_SkipNoMemories": "{{name}}: нет лорбука памяти, из которого можно прочитать диапазоны памятей",
   "STMemoryBooks_Slash_SidePromptCatchup_ArgDesc": "Название бокового промпта (необязательно), при необходимости с диапазоном X-Y",
-  "STMemoryBooks_Slash_SidePromptCatchup_ArgIntervalDesc": "Видимых сообщений на запуск (по умолчанию: собственный интервал бокового промпта)",
-  "STMemoryBooks_Slash_SidePromptCatchup_Help": "Ставит в очередь пропущенные запуски интервальных боковых промптов, по одному на интервал от каждой контрольной точки. Без названия догоняет все интервальные боковые промпты этого чата. Использование: /sideprompt-catchup [\"Название\"] [interval=N] [X-Y]"
+  "STMemoryBooks_Slash_SidePromptCatchup_ArgIntervalDesc": "Видимых сообщений на запуск (по умолчанию: собственный интервал бокового промпта или один запуск на память для боковых промптов после памяти)",
+  "STMemoryBooks_Slash_SidePromptCatchup_Help": "Ставит в очередь запуски, пропущенные боковыми промптами с их контрольной точки: интервальные — по одному на интервал, после памяти — по одному на каждую сохранённую память (или каждые N сообщений с interval=N). Без названия догоняет все интервальные боковые промпты и боковые промпты после памяти этого чата. Использование: /sideprompt-catchup [\"Название\"] [interval=N] [X-Y]"
 }
