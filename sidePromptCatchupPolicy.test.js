@@ -32,9 +32,17 @@ test('an end past the chat is clamped and an empty range gives no chunks', () =>
 });
 
 test('parses bare and quoted names with an optional range', () => {
-    assert.deepEqual(parseSidePromptCatchupArgs(''), { name: '', range: null, error: null });
-    assert.deepEqual(parseSidePromptCatchupArgs('Assess'), { name: 'Assess', range: null, error: null });
-    assert.deepEqual(parseSidePromptCatchupArgs('"Scene Tracker" 10-200'), { name: 'Scene Tracker', range: { start: 10, end: 200 }, error: null });
-    assert.deepEqual(parseSidePromptCatchupArgs('0-50'), { name: '', range: { start: 0, end: 50 }, error: null });
+    assert.deepEqual(parseSidePromptCatchupArgs(''), { name: '', range: null, interval: null, error: null });
+    assert.deepEqual(parseSidePromptCatchupArgs('Assess'), { name: 'Assess', range: null, interval: null, error: null });
+    assert.deepEqual(parseSidePromptCatchupArgs('"Scene Tracker" 10-200'), { name: 'Scene Tracker', range: { start: 10, end: 200 }, interval: null, error: null });
+    assert.deepEqual(parseSidePromptCatchupArgs('0-50'), { name: '', range: { start: 0, end: 50 }, interval: null, error: null });
     assert.equal(parseSidePromptCatchupArgs('Assess 50-10').error, 'range');
+});
+
+test('reads interval=N written anywhere in the text', () => {
+    assert.deepEqual(parseSidePromptCatchupArgs('1-200 interval=10'), { name: '', range: { start: 1, end: 200 }, interval: 10, error: null });
+    assert.deepEqual(parseSidePromptCatchupArgs('Assess interval=10 1-200'), { name: 'Assess', range: { start: 1, end: 200 }, interval: 10, error: null });
+    assert.deepEqual(parseSidePromptCatchupArgs('interval=5 "Scene Tracker"'), { name: 'Scene Tracker', range: null, interval: 5, error: null });
+    assert.equal(parseSidePromptCatchupArgs('1-200 interval=0').error, 'interval');
+    assert.equal(parseSidePromptCatchupArgs('1-200 interval=abc').error, 'interval');
 });

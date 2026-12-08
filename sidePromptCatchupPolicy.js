@@ -51,20 +51,31 @@ export function buildSidePromptCatchupChunks(messages = [], start = 0, end = -1,
  * Reads the name and optional X-Y range from /sideprompt-catchup's text. The name may be quoted
  * or bare; an empty result means "every interval side prompt".
  * @param {string} raw
- * @returns {{ name: string, range: {start: number, end: number}|null, error: string|null }}
+ * SillyTavern only reads named arguments placed before the unnamed text, so `interval=N` written
+ * after it arrives here as text and is read here too.
+ * @returns {{ name: string, range: {start: number, end: number}|null, interval: number|null, error: string|null }}
  */
 export function parseSidePromptCatchupArgs(raw = '') {
     let text = String(raw || '').trim();
     let range = null;
+    let interval = null;
+    const intervalPattern = /(?:^|\s)interval\s*=\s*(\S*)/i;
+    const intervalMatch = text.match(intervalPattern);
+    if (intervalMatch) {
+        const value = Number(intervalMatch[1]);
+        if (!(Number.isInteger(value) && value >= 1)) return { name: '', range: null, interval: null, error: 'interval' };
+        interval = value;
+        text = `${text.slice(0, intervalMatch.index)} ${text.slice(intervalMatch.index + intervalMatch[0].length)}`.trim();
+    }
     const rangeMatch = text.match(/(?:^|\s)(\d+)\s*[-–—]\s*(\d+)\s*$/);
     if (rangeMatch) {
         const start = Number(rangeMatch[1]);
         const end = Number(rangeMatch[2]);
-        if (end < start) return { name: '', range: null, error: 'range' };
+        if (end < start) return { name: '', range: null, interval: null, error: 'range' };
         range = { start, end };
         text = text.slice(0, rangeMatch.index).trim();
     }
     const quoted = text.match(/^(["'])(.*)\1$/s);
     const name = (quoted ? quoted[2] : text).trim();
-    return { name, range, error: null };
+    return { name, range, interval, error: null };
 }

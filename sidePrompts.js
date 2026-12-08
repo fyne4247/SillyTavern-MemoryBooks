@@ -2156,11 +2156,15 @@ export async function runSidePromptCatchup(rawArgs = '', options = {}) {
             return '';
         }
         const parsed = parseSidePromptCatchupArgs(rawArgs);
+        if (parsed.error === 'interval') {
+            toastr.error(tr('STMemoryBooks_SidePromptCatchup_BadInterval', 'interval must be a whole number of 1 or more.'), 'STMemoryBooks');
+            return '';
+        }
         if (parsed.error) {
             toastr.error(translate('Invalid range format. Use X-Y', 'STMemoryBooks_Toast_InvalidRangeFormat'), 'STMemoryBooks');
             return '';
         }
-        const rawInterval = options?.interval;
+        const rawInterval = options?.interval ?? parsed.interval;
         const intervalOverride = rawInterval === undefined || rawInterval === null || String(rawInterval).trim() === ''
             ? null
             : Number(rawInterval);
