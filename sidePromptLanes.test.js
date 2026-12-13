@@ -32,7 +32,16 @@ function jobsHarness({ limit = 7 } = {}) {
             for (const job of store().queue) job.notBefore = 0;
             return runNextJob(getStmbChatKey());
         };
-        return { enqueueStmbJob, registerStmbJobExecutor, click, store, getCurrentStoreRows, runNow };
+        const setEnabled = value => { jobsEnabled = value; };
+        const laneButtons = jobId => {
+            const found = findHeldSegment(store(), jobId);
+            if (!found) return [];
+            const html = renderLaneActions({ id: jobId }, heldSegmentHasRuns(store(), jobId));
+            return [...html.matchAll(/data-action="([^"]+)"/g)].map(match => match[1]);
+        };
+        const pauses = () => [...store().heldLanes.values()].flat()
+            .map(segment => ({ blocker: segment.blockerId, jobs: segment.jobs.map(job => job.title) }));
+        return { enqueueStmbJob, registerStmbJobExecutor, click, store, getCurrentStoreRows, runNow, setEnabled, laneButtons, pauses };
     })()`, deps);
     return api;
 }
@@ -221,4 +230,295 @@ test('a retried job shows its original detail, not the cancel or failure text', 
     api.click('retry-job', canceled.id);
     const retried = api.getCurrentStoreRows().find(row => row.state === 'running');
     assert.equal(retried.detail, 'Messages 61-70');
+});
+
+test('canceling a queued run in the middle of a lane holds only the runs after it', async () => {
+    const api = jobsHarness({ limit: 7 });
+    const runs = controlledExecutor(api);
+    for (const range of ['1-10', '11-20', '21-30', '31-40']) {
+        api.enqueueStmbJob(tracker('Status', range));
+    }
+    assert.deepEqual(runs.running(), ['Status 1-10']);
+    const middle = api.getCurrentStoreRows().find(row => row.title === 'Status 21-30');
+    api.click('cancel-job', middle.id);
+    let states = rowStates(api);
+    assert.equal(states['Status 11-20'], 'queued');
+    assert.equal(states['Status 21-30'], 'canceled');
+    assert.equal(states['Status 31-40'], 'held');
+
+    await runs.finish('Status 1-10');
+    assert.deepEqual(runs.running(), ['Status 11-20']);
+
+    // Retrying the canceled run keeps it behind 11-20, the report it builds on.
+    const canceled = api.getCurrentStoreRows().find(row => row.title === 'Status 21-30' && row.state === 'canceled');
+    api.click('retry-job', canceled.id);
+    assert.deepEqual(runs.running(), ['Status 11-20']);
+    await runs.finish('Status 11-20');
+    assert.deepEqual(runs.running(), ['Status 21-30']);
+    await runs.finish('Status 21-30');
+    await runs.finish('Status 31-40');
+    assert.deepEqual(runs.started, ['Status 1-10', 'Status 11-20', 'Status 21-30', 'Status 31-40']);
+});
+
+test('two chats sharing a lorebook run the same tracker one at a time', async () => {
+    const api = jobsHarness({ limit: 7 });
+    const runs = controlledExecutor(api);
+    const chatB = {
+        chatKey: 'character:B.png:B',
+        chatRef: { type: 'character', characterId: 1, characterName: 'B', avatarUrl: 'B.png', fileName: 'B', label: 'B.png:B' },
+    };
+    const inChat = (chat, name, range) => ({ ...tracker(name, range), title: `${chat} ${name} ${range}` });
+
+    api.enqueueStmbJob(inChat('A', 'Status', '1-10'));
+    api.enqueueStmbJob({ ...inChat('B', 'Status', '1-10'), ...chatB });
+    api.enqueueStmbJob({ ...inChat('B', 'Plot', '1-10'), ...chatB });
+    // Chat B's Status waits for chat A's; its Plot is a different tracker and runs now.
+    assert.deepEqual(runs.running(), ['A Status 1-10', 'B Plot 1-10']);
+
+    await runs.finish('A Status 1-10');
+    assert.deepEqual(runs.running(), ['B Plot 1-10', 'B Status 1-10']);
+
+    // And the other way round: chat A waits while chat B's run of the tracker is going.
+    api.enqueueStmbJob(inChat('A', 'Status', '11-20'));
+    assert.ok(!runs.running().includes('A Status 11-20'));
+    await runs.finish('B Status 1-10');
+    assert.ok(runs.running().includes('A Status 11-20'));
+});
+
+test('an earlier failure while later runs are paused keeps both pauses in order', async () => {
+    const api = jobsHarness({ limit: 7 });
+    const runs = controlledExecutor(api);
+    for (const range of ['1-10', '11-20', '21-30', '31-40']) {
+        api.enqueueStmbJob(tracker('Status', range));
+    }
+    const row = (title, state) => api.getCurrentStoreRows().find(item => item.title === title && (!state || item.state === state));
+    api.click('cancel-job', row('Status 21-30').id);
+    await runs.finish('Status 1-10', new Error('provider error'));
+    let states = rowStates(api);
+    assert.equal(states['Status 11-20'], 'held');
+    assert.equal(states['Status 31-40'], 'held');
+
+    // Retrying 1-10 releases 11-20 only; 31-40 stays paused behind the canceled 21-30.
+    api.click('retry-job', row('Status 1-10', 'failed').id);
+    await runs.finish('Status 1-10');
+    await runs.finish('Status 11-20');
+    assert.deepEqual(runs.running(), []);
+    assert.equal(rowStates(api)['Status 31-40'], 'held');
+
+    api.click('retry-job', row('Status 21-30', 'canceled').id);
+    await runs.finish('Status 21-30');
+    await runs.finish('Status 31-40');
+    assert.deepEqual(runs.started, ['Status 1-10', 'Status 1-10', 'Status 11-20', 'Status 21-30', 'Status 31-40']);
+});
+
+test('skipping a later pause does not run past an earlier failed run', async () => {
+    const api = jobsHarness({ limit: 7 });
+    const runs = controlledExecutor(api);
+    for (const range of ['1-10', '11-20', '21-30', '31-40']) {
+        api.enqueueStmbJob(tracker('Status', range));
+    }
+    const row = (title, state) => api.getCurrentStoreRows().find(item => item.title === title && (!state || item.state === state));
+    api.click('cancel-job', row('Status 21-30').id);
+    await runs.finish('Status 1-10');
+    await runs.finish('Status 11-20', new Error('provider error'));
+    // 11-20 now pauses the lane too, so it offers Skip and Cancel paused.
+    assert.ok(api.store().heldLanes.size > 0);
+
+    api.click('skip-lane', row('Status 21-30', 'canceled').id);
+    assert.deepEqual(runs.running(), []);
+    assert.equal(rowStates(api)['Status 31-40'], 'held');
+
+    api.click('retry-job', row('Status 11-20', 'failed').id);
+    await runs.finish('Status 11-20');
+    await runs.finish('Status 31-40');
+    assert.deepEqual(runs.started, ['Status 1-10', 'Status 11-20', 'Status 11-20', 'Status 31-40']);
+});
+
+const chatB = {
+    chatKey: 'character:B.png:B',
+    chatRef: { type: 'character', characterId: 1, characterName: 'B', avatarUrl: 'B.png', fileName: 'B', label: 'B.png:B' },
+};
+const inChat = (chat, name, range, autoRetryLimit = 0) => ({
+    ...tracker(name, range, autoRetryLimit),
+    title: `${chat} ${name} ${range}`,
+    ...(chat === 'B' ? chatB : {}),
+});
+
+test('another chat waits while a shared tracker is waiting for its automatic retry', async () => {
+    const api = jobsHarness({ limit: 7 });
+    const runs = controlledExecutor(api);
+    api.enqueueStmbJob(inChat('A', 'Status', '1-10', 1));
+    api.enqueueStmbJob(inChat('B', 'Status', '1-10'));
+    await runs.finish('A Status 1-10', new Error('rate limited'));
+    assert.deepEqual(runs.running(), []);
+    await api.runNow();
+    assert.deepEqual(runs.running(), ['A Status 1-10']);
+    await runs.finish('A Status 1-10');
+    assert.deepEqual(runs.running(), ['B Status 1-10']);
+});
+
+test('chats take turns on a shared tracker in the order their runs were queued', async () => {
+    const api = jobsHarness({ limit: 7 });
+    const runs = controlledExecutor(api);
+    api.enqueueStmbJob(inChat('A', 'Status', '1-10'));
+    api.enqueueStmbJob(inChat('B', 'Status', '1-10'));
+    api.enqueueStmbJob(inChat('A', 'Status', '11-20'));
+    api.enqueueStmbJob(inChat('A', 'Status', '21-30'));
+    await runs.finish('A Status 1-10');
+    assert.deepEqual(runs.running(), ['B Status 1-10']);
+    await runs.finish('B Status 1-10');
+    assert.deepEqual(runs.running(), ['A Status 11-20']);
+});
+
+test('two chats that each wait on the other for a different tracker do not loop', async () => {
+    const api = jobsHarness({ limit: 1 });
+    const runs = controlledExecutor(api);
+    // Each chat runs one side prompt at a time and is busy with its own unrelated tracker.
+    api.enqueueStmbJob(inChat('A', 'Busy', '1-10'));
+    api.enqueueStmbJob(inChat('B', 'Other', '1-10'));
+    // B queued Status first, A queued Plot first, so each chat leaves one tracker to the other.
+    api.enqueueStmbJob(inChat('B', 'Status', '1-10'));
+    api.enqueueStmbJob(inChat('A', 'Plot', '1-10'));
+    api.enqueueStmbJob(inChat('A', 'Status', '1-10'));
+    api.enqueueStmbJob(inChat('B', 'Plot', '1-10'));
+    assert.deepEqual(runs.running(), ['A Busy 1-10', 'B Other 1-10']);
+    await runs.finish('A Busy 1-10');
+    await runs.finish('B Other 1-10');
+    assert.deepEqual(runs.running(), ['A Plot 1-10', 'B Status 1-10']);
+});
+
+test('an earlier failure with nothing of its own paused stops pausing once the later pause is canceled', async () => {
+    const api = jobsHarness({ limit: 7 });
+    const runs = controlledExecutor(api);
+    for (const range of ['1-10', '11-20', '21-30']) {
+        api.enqueueStmbJob(tracker('Status', range));
+    }
+    const row = (title, state) => api.getCurrentStoreRows().find(item => item.title === title && (!state || item.state === state));
+    api.click('cancel-job', row('Status 11-20').id);
+    await runs.finish('Status 1-10', new Error('provider error'));
+    // 1-10 failed ahead of the canceled 11-20; 21-30 is paused behind 11-20, and 1-10 keeps that pause waiting.
+    const first = row('Status 1-10', 'failed').id;
+    const second = row('Status 11-20', 'canceled').id;
+    assert.deepEqual(JSON.parse(JSON.stringify(api.pauses())), [{ blocker: first, jobs: [] }, { blocker: second, jobs: ['Status 21-30'] }]);
+    assert.deepEqual([...api.laneButtons(first)], ['skip-lane']);
+    assert.deepEqual([...api.laneButtons(second)], ['skip-lane', 'cancel-lane']);
+
+    api.click('cancel-lane', row('Status 11-20', 'canceled').id);
+    assert.equal(api.store().heldLanes.size, 0);
+    api.enqueueStmbJob(tracker('Status', '31-40'));
+    assert.deepEqual(runs.running(), ['Status 31-40']);
+});
+
+test('retry and skip do nothing while jobs are turned off, and keep the paused runs', async () => {
+    const api = jobsHarness({ limit: 7 });
+    const runs = controlledExecutor(api);
+    api.enqueueStmbJob(tracker('Status', '1-10'));
+    api.enqueueStmbJob(tracker('Status', '11-20'));
+    await runs.finish('Status 1-10', new Error('provider error'));
+    const failed = api.getCurrentStoreRows().find(item => item.state === 'failed');
+    api.setEnabled(false);
+    api.click('retry-job', failed.id);
+    api.click('skip-lane', failed.id);
+    assert.deepEqual(runs.running(), []);
+    assert.equal(rowStates(api)['Status 11-20'], 'held');
+    assert.ok(api.getCurrentStoreRows().some(item => item.id === failed.id));
+    // Canceling the paused runs starts nothing, so it still works.
+    api.click('cancel-lane', failed.id);
+    assert.equal(api.store().heldLanes.size, 0);
+    assert.equal(rowStates(api)['Status 11-20'], 'canceled');
+});
+
+test('another chat does not wait on an earlier run that is stuck behind other work in its own chat', async () => {
+    const api = jobsHarness({ limit: 1 });
+    const runs = controlledExecutor(api);
+    api.enqueueStmbJob(inChat('A', 'Busy', '1-10'));
+    api.enqueueStmbJob(inChat('A', 'Status', '1-10'));
+    api.enqueueStmbJob(inChat('B', 'Status', '1-10'));
+    // A's Status came first but A can run one side prompt at a time, so B goes ahead.
+    assert.deepEqual(runs.running(), ['A Busy 1-10', 'B Status 1-10']);
+    await runs.finish('A Busy 1-10');
+    // B still holds the tracker, so A's Status waits for it.
+    assert.deepEqual(runs.running(), ['B Status 1-10']);
+    await runs.finish('B Status 1-10');
+    assert.deepEqual(runs.running(), ['A Status 1-10']);
+});
+
+test('a later run waiting out its retry delay in another chat does not hold up an earlier one', async () => {
+    const api = jobsHarness({ limit: 1 });
+    const runs = controlledExecutor(api);
+    api.enqueueStmbJob(inChat('B', 'Busy', '1-10'));
+    api.enqueueStmbJob(inChat('B', 'Status', '1-10'));
+    api.enqueueStmbJob(inChat('A', 'Status', '11-20', 1));
+    assert.deepEqual(runs.running(), ['B Busy 1-10', 'A Status 11-20']);
+    await runs.finish('A Status 11-20', new Error('rate limited'));
+    await runs.finish('B Busy 1-10');
+    // A's retry is waiting, but B queued its Status first, so B runs it now.
+    assert.deepEqual(runs.running(), ['B Status 1-10']);
+});
+
+test('a run waiting on another chat is not fooled by that chat being busy with a tracker running elsewhere', async () => {
+    const api = jobsHarness({ limit: 1 });
+    const runs = controlledExecutor(api);
+    const chatC = {
+        chatKey: 'character:C.png:C',
+        chatRef: { type: 'character', characterId: 2, characterName: 'C', avatarUrl: 'C.png', fileName: 'C', label: 'C.png:C' },
+    };
+    api.enqueueStmbJob({ ...tracker('Plot', '1-10'), title: 'C Plot 1-10', ...chatC });
+    api.enqueueStmbJob(inChat('B', 'Plot', '11-20'));
+    api.enqueueStmbJob(inChat('B', 'Status', '1-10'));
+    api.enqueueStmbJob(inChat('A', 'Status', '11-20'));
+    // B's Plot waits for C, so B's one slot goes to its Status, which was queued before A's.
+    assert.deepEqual(runs.running(), ['C Plot 1-10', 'B Status 1-10']);
+    await runs.finish('B Status 1-10');
+    assert.deepEqual(runs.running(), ['C Plot 1-10', 'A Status 11-20']);
+});
+
+test('a chat leaves a tracker to an earlier run whose chat is only held up by a tracker waiting on a retry elsewhere', async () => {
+    const api = jobsHarness({ limit: 1 });
+    const runs = controlledExecutor(api);
+    const chatC = {
+        chatKey: 'character:C.png:C',
+        chatRef: { type: 'character', characterId: 2, characterName: 'C', avatarUrl: 'C.png', fileName: 'C', label: 'C.png:C' },
+    };
+    api.enqueueStmbJob({ ...tracker('Plot', '1-10', 1), title: 'C Plot 1-10', ...chatC });
+    await runs.finish('C Plot 1-10', new Error('rate limited'));
+    // C's Plot now waits out its retry delay. B's Plot comes later, so B runs its Status instead.
+    api.enqueueStmbJob(inChat('B', 'Busy', '1-10'));
+    api.enqueueStmbJob(inChat('B', 'Plot', '11-20'));
+    api.enqueueStmbJob(inChat('B', 'Status', '1-10'));
+    api.enqueueStmbJob(inChat('A', 'Status', '11-20'));
+    // While B is busy, its Status cannot start, so A goes ahead.
+    assert.deepEqual(runs.running(), ['B Busy 1-10', 'A Status 11-20']);
+    await runs.finish('A Status 11-20');
+    api.enqueueStmbJob(inChat('A', 'Status', '21-30'));
+    assert.deepEqual(runs.running(), ['B Busy 1-10', 'A Status 21-30']);
+});
+
+test('a consolidation is not retried over memories another consolidation has queued since', async () => {
+    const api = jobsHarness({ limit: 7 });
+    const pending = [];
+    let fail = true;
+    api.registerStmbJobExecutor('consolidation', () => new Promise((resolve, reject) => {
+        if (fail) { fail = false; reject(new Error('provider error')); return; }
+        pending.push(resolve);
+    }));
+    const consolidation = title => ({
+        type: 'consolidation', title, lorebookName: 'Book',
+        payload: { lorebookName: 'Book', selectedEntries: [{ uid: 1 }, { uid: 2 }] },
+    });
+    api.enqueueStmbJob(consolidation('Arc A'));
+    await new Promise(resolve => setImmediate(resolve));
+    const failedA = api.getCurrentStoreRows().find(row => row.title === 'Arc A' && row.state === 'failed');
+    assert.ok(failedA);
+    api.enqueueStmbJob(consolidation('Arc B'));
+    assert.equal(pending.length, 1);
+
+    api.click('retry-job', failedA.id);
+    assert.equal(api.store().queue.length, 0);
+    assert.ok(api.getCurrentStoreRows().some(row => row.id === failedA.id));
+
+    pending.shift()();
+    await new Promise(resolve => setImmediate(resolve));
+    api.click('retry-job', failedA.id);
+    assert.equal(pending.length, 1);
 });

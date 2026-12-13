@@ -333,6 +333,7 @@ import { setGroupSettingDisabled } from "./groupChatSettingsUi.js";
 import {
   buildAutoConsolidationPromptKey,
   collectClaimedSourceUids,
+  eligibleSecondarySourceEntries,
   withoutClaimedEntries,
 } from "./consolidationClaimPolicy.js";
 
@@ -10351,6 +10352,14 @@ async function showSummaryConsolidationPopup(popupOptions = {}) {
     const selectedEntries = selected
       .map((id) => entryMap.get(String(id)))
       .filter(Boolean);
+    if (selectedEntries.length < selected.length) {
+      // Another consolidation queued some of the picked entries while this window was open.
+      toastr.warning(
+        `${selected.length - selectedEntries.length} of the picked ${sourcePlural.toLowerCase()} were just queued in another consolidation. Open Consolidate again to pick from the rest.`,
+        "STMemoryBooks",
+      );
+      return;
+    }
     const selectedCanonicalNumbers = new Set(
       selectedEntries.flatMap((entry) =>
         getEntrySourceCanonicalNumbers(entry, lorebookData),
@@ -10384,11 +10393,12 @@ async function showSummaryConsolidationPopup(popupOptions = {}) {
             readyItems.push(consolidationWorkItems[0]);
             continue;
           }
-          const eligibleItemEntries = Object.values(item.lorebookData.entries || {}).filter((entry) => {
-            if (!isEligibleSummarySourceEntry(entry, sourceTier)) return false;
-            if (selectedCanonicalNumbers.size === 0) return true;
-            return getEntrySourceCanonicalNumbers(entry, item.lorebookData)
-              .some((number) => selectedCanonicalNumbers.has(number));
+          // Entries a queued or running consolidation of this book already claimed are left out,
+          // so the same character memories are not queued twice.
+          const eligibleItemEntries = eligibleSecondarySourceEntries(item.lorebookData, {
+            sourceTier,
+            selectedCanonicalNumbers,
+            claimed: collectClaimedSourceUids(getActiveStmbJobsSnapshot(), item.lorebookName),
           });
           const itemEntries = sortEntries(filterManualGroupEntriesForRole(
             eligibleItemEntries,

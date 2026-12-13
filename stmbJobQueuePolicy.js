@@ -74,6 +74,7 @@ export function serializeJobForStorage(job, { wasRunning = false } = {}) {
         startedAt: Number(job.startedAt || 0),
         finishedAt: Number(job.finishedAt || 0),
         notBefore: Number(job.notBefore || 0),
+        queueSequence: Number(job.queueSequence || 0),
         error: job.error ? { message: String(job.error.message || '') } : null,
     };
     if (wasRunning) {
@@ -86,7 +87,10 @@ export function serializeJobForStorage(job, { wasRunning = false } = {}) {
 
 /**
  * Builds the stored queue for every chat.
- * @param {Iterable<[string, {running: object[], queue: object[], heldLanes: Map<string, {blockerId: string, jobs: object[]}>, recentHistory: object[]}]>} stores
+ * A lane can have several pauses, in lane order; each is stored as its own entry, in that order.
+ * A pause with no runs of its own is kept while a later pause of its lane is stored, because it
+ * keeps that later pause waiting until its run is retried or skipped.
+ * @param {Iterable<[string, {running: object[], queue: object[], heldLanes: Map<string, Array<{blockerId: string, jobs: object[]}>>, recentHistory: object[]}]>} stores
  */
 export function buildPersistedQueue(stores, now = Date.now()) {
     const result = { version: JOB_QUEUE_STORAGE_VERSION, savedAt: now, stores: {} };
@@ -96,15 +100,19 @@ export function buildPersistedQueue(stores, now = Date.now()) {
             ...(store.queue || []).map(job => serializeJobForStorage(job)),
         ].filter(Boolean);
         const heldLanes = [];
-        for (const [lane, entry] of (store.heldLanes || new Map()).entries()) {
-            const blocker = (store.recentHistory || []).find(job => job.id === entry.blockerId);
-            const heldJobs = (entry.jobs || []).map(job => serializeJobForStorage(job)).filter(Boolean);
-            if (heldJobs.length === 0) continue;
-            heldLanes.push({
-                lane,
-                blocker: blocker ? serializeJobForStorage(blocker) : null,
-                jobs: heldJobs,
-            });
+        for (const [lane, segments] of (store.heldLanes || new Map()).entries()) {
+            const laneEntries = [];
+            for (const segment of Array.isArray(segments) ? segments : [segments]) {
+                const blocker = (store.recentHistory || []).find(job => job.id === segment?.blockerId);
+                laneEntries.push({
+                    lane,
+                    blocker: blocker ? serializeJobForStorage(blocker) : null,
+                    jobs: (segment?.jobs || []).map(job => serializeJobForStorage(job)).filter(Boolean),
+                });
+            }
+            // Leading pauses are kept only for the runs paused behind them.
+            while (laneEntries.length > 0 && laneEntries[laneEntries.length - 1].jobs.length === 0) laneEntries.pop();
+            heldLanes.push(...laneEntries);
         }
         if (jobs.length === 0 && heldLanes.length === 0) continue;
         result.stores[chatKey] = { jobs, heldLanes };

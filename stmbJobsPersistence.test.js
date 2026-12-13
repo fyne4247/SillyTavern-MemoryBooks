@@ -110,3 +110,29 @@ test('canceling a group cancels its waiting runs and leaves the running one and 
     assert.deepEqual(Array.from(api.store().queue, job => `${job.title} ${job.detail}`), ['Plot Messages 10-19']);
     assert.deepEqual(Array.from(api.store().recentHistory, job => job.state), ['canceled', 'canceled']);
 });
+
+test('a lane paused twice comes back with both pauses in order, and new runs queue after restored ones', async () => {
+    const lane = 'Book\u0000Assess';
+    const chatKey = jobsHarness(new Map()).getStmbChatKey();
+    const stored = (id, extra = {}) => ({ id, chatKey, type: 'sidePrompt', title: 'Assess', detail: id,
+        payload: { lorebookName: 'Book', unifiedTitle: 'Assess' }, ...extra });
+    const saved = new Map([['STMemoryBooks_jobQueue', { version: 1, savedAt: 1, stores: { [chatKey]: {
+        jobs: [],
+        heldLanes: [
+            { lane, blocker: stored('x1', { state: 'failed' }), jobs: [] },
+            { lane, blocker: stored('x2', { state: 'failed' }), jobs: [stored('h1', { queueSequence: 40 })] },
+        ],
+    } } }]]);
+    const api = jobsHarness(saved);
+    api.registerStmbJobExecutor('sidePrompt', () => new Promise(() => {}));
+    await api.restorePersistedQueue();
+    const segments = api.store().heldLanes.get(lane);
+    assert.deepEqual(Array.from(segments, segment => [segment.blockerId, Array.from(segment.jobs, job => job.id)]),
+        [['x1', []], ['x2', ['h1']]]);
+    assert.equal(segments[1].jobs[0].state, 'held');
+    assert.equal(segments[1].jobs[0].queueSequence, 40);
+    // A new run of this lane waits behind the last pause.
+    api.enqueueStmbJob(tracker('Assess', '50-59'));
+    assert.deepEqual(Array.from(segments[1].jobs, job => job.detail), ['h1', 'Messages 50-59']);
+    assert.ok(segments[1].jobs[1].queueSequence > 40);
+});

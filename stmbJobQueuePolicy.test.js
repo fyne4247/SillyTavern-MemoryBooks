@@ -49,7 +49,7 @@ test('the stored queue keeps running runs first and paused lanes with the run th
         ['chat', {
             running: [sideJob('r', { state: 'generating', startedAt: 5 })],
             queue: [sideJob('q1'), { id: 'mem', type: 'memory' }, sideJob('q2')],
-            heldLanes: new Map([['Book\u0000Plot', { blockerId: 'x', jobs: [sideJob('h1', { state: 'held' })] }]]),
+            heldLanes: new Map([['Book\u0000Plot', [{ blockerId: 'x', jobs: [sideJob('h1', { state: 'held' })] }]]]),
             recentHistory: [blocker],
         }],
         ['empty', { running: [], queue: [{ id: 'mem2', type: 'memory' }], heldLanes: new Map(), recentHistory: [] }],
@@ -61,6 +61,28 @@ test('the stored queue keeps running runs first and paused lanes with the run th
     assert.equal(saved.stores.chat.heldLanes[0].blocker.state, 'failed');
     assert.equal(countPersistedJobs(saved), 4);
     assert.equal(isReadablePersistedQueue({ version: 99, stores: {} }), false);
+});
+
+test('a lane with several pauses is stored pause by pause, in lane order', () => {
+    const lane = 'Book\u0000Assess';
+    const saved = buildPersistedQueue([
+        ['chat', {
+            running: [],
+            queue: [],
+            heldLanes: new Map([[lane, [
+                // An earlier pause with no runs of its own still keeps the later pause waiting.
+                { blockerId: 'x1', jobs: [] },
+                { blockerId: 'x2', jobs: [sideJob('h1', { state: 'held', queueSequence: 7 })] },
+                // A trailing pause with nothing behind it keeps nothing back.
+                { blockerId: 'x3', jobs: [] },
+            ]]]),
+            recentHistory: ['x1', 'x2', 'x3'].map(id => sideJob(id, { state: 'failed' })),
+        }],
+    ], 1000);
+    assert.deepEqual(saved.stores.chat.heldLanes.map(entry => [entry.lane, entry.blocker.id, entry.jobs.map(job => job.id)]),
+        [[lane, 'x1', []], [lane, 'x2', ['h1']]]);
+    assert.equal(saved.stores.chat.heldLanes[1].jobs[0].queueSequence, 7);
+    assert.equal(countPersistedJobs(saved), 1);
 });
 
 test('rows with the same key are grouped where the first one would be', () => {
