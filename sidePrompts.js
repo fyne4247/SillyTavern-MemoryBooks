@@ -1,6 +1,8 @@
 // Copyright (C) 2024–2026 Aiko Hanasaki
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import { localforage } from '../../../../lib.js';
+import { compactReport, reportLimits } from './queueCompaction.js';
 import { chat, chat_metadata } from '../../../../script.js';
 import { extension_settings } from '../../../extensions.js';
 import { loadWorldInfo, world_names } from '../../../world-info.js';
@@ -1047,7 +1049,7 @@ async function wasSavedBeforeReload(payload, lorebookName) {
         const latest = resolveSidePromptHistory(fresh, payload.sidePromptHistory).latest;
         const savedEnd = Number(latest?.[`STMB_sp_${tpl.key}_lastMsgId`]);
         const savedAt = Date.parse(latest?.[`STMB_sp_${tpl.key}_lastRunAt`] || '');
-        if (savedEnd > sceneEnd && ['catchup', 'onInterval', 'onAfterMemory'].includes(payload.trigger)) return true;
+        if ((savedEnd > sceneEnd || (payload.checkLatest && savedEnd === sceneEnd)) && ['catchup', 'onInterval', 'onAfterMemory'].includes(payload.trigger)) return true;
         return since > 0 && savedEnd === sceneEnd && Number.isFinite(savedAt) && savedAt >= since;
     } catch (error) {
         console.warn(`${MODULE_NAME}: could not check whether a resumed run was already saved`, error);
@@ -1062,7 +1064,7 @@ async function executeQueuedSidePromptJob(job, context) {
     if (!tpl || !payload.finalPrompt || !payload.conn || !payload.unifiedTitle || !lorebookName) {
         throw new Error('Side prompt job snapshot is incomplete.');
     }
-    if (job.restoredAt || payload.resumedFromRunningAt) {
+    if (job.restoredAt || payload.resumedFromRunningAt || payload.checkLatest) {
         const alreadySaved = await wasSavedBeforeReload(payload, lorebookName);
         delete payload.resumedFromRunningAt;
         if (alreadySaved) {
@@ -1084,11 +1086,36 @@ async function executeQueuedSidePromptJob(job, context) {
         payload.finalPrompt = refreshed.finalPrompt;
     }
     context.setState('generating', { detail: tpl.name || 'Side Prompt' });
-    let text = await runLLM(payload.finalPrompt, payload.conn, { signal: context.signal });
+    let text = await context.request(signal => runLLM(payload.finalPrompt, payload.conn, { signal }));
     context.throwIfCancelled();
     if (!ensureSidePromptTextNotBlank(text, tpl, payload.trigger || 'queued')) {
         throw new Error('Blank side prompt response');
     }
+    try {
+        text = await compactReport({
+            original: text,
+            tpl,
+            limits: reportLimits(tpl, extension_settings?.STMemoryBooks?.moduleSettings || {}),
+            check: () => context.throwIfCancelled(),
+            backup: async original => {
+                const label = [job.title, job.range?.sceneStart, job.range?.sceneEnd].join(' · ');
+                const key = 'STMemoryBooks_original_' + encodeURIComponent(job.chatKey) + '/' + Date.now()
+                    + '/' + encodeURIComponent(label) + '/' + job.id;
+                await localforage.setItem(key, original);
+                job.originalKey = key;
+            },
+            generate: prompt => {
+                context.setState('compacting', { detail: tpl.name });
+                return context.request(signal => runLLM(prompt, payload.conn, { signal }));
+            },
+        });
+    } catch (error) {
+        context.throwIfCancelled();
+        job.compactWarning = tr('STMemoryBooks_Jobs_OriginalKept', 'Compaction failed. Kept original.');
+        globalThis.toastr?.warning?.(job.compactWarning);
+        console.warn(MODULE_NAME, error);
+    }
+    context.throwIfCancelled();
     if (extension_settings?.STMemoryBooks?.moduleSettings?.showMemoryPreviews) {
         const approval = await awaitStmbJobApproval(
             context,
@@ -1138,6 +1165,7 @@ async function executeQueuedSidePromptJob(job, context) {
         if (!fresh?.entries) {
             throw new Error(`Lorebook "${lorebookName}" could not be loaded.`);
         }
+        context.throwIfCancelled();
         await upsertLorebookEntryByTitle(
             lorebookName,
             fresh,
@@ -1685,7 +1713,7 @@ export async function runAfterMemory(compiledScene, profile = null, options = {}
         const retryJobSnapshots = Array.isArray(options.retryJobSnapshots)
             ? options.retryJobSnapshots
             : [];
-        if (areStmbJobsEnabled() && retryJobSnapshots.length > 0) {
+        if (areStmbJobsEnabled() && retryJobSnapshots.some(snapshot => ['sidePrompt', 'sidePromptBatch'].includes(snapshot?.type))) {
             ensureSidePromptJobExecutorRegistered();
             let queued = 0;
             for (let index = 0; index < retryJobSnapshots.length; index++) {
@@ -1693,6 +1721,8 @@ export async function runAfterMemory(compiledScene, profile = null, options = {}
                 if (!snapshot || !['sidePrompt', 'sidePromptBatch'].includes(String(snapshot.type || ''))) {
                     continue;
                 }
+                throwIfStmbStopped(runEpoch);
+                options.checkCancelled?.();
                 const queuedJob = enqueueStmbJob({
                     ...structuredClone(snapshot),
                     chatRef: options.chatRef || snapshot.chatRef || null,
@@ -1769,7 +1799,10 @@ export async function runAfterMemory(compiledScene, profile = null, options = {}
             ensureSidePromptJobExecutorRegistered();
             let queued = 0;
             const preparedItems = [];
+            const failures = [];
             for (const runItem of runItems) {
+                const identity = JSON.stringify([runItem.tpl.key, runItem.item?.id || '', runItem.runtimeMacros || {}]);
+                if (options.queuedIdentities?.includes(identity)) continue;
                 const tpl = runItem.tpl;
                 let lore, prepared;
                 try {
@@ -1783,12 +1816,15 @@ export async function runAfterMemory(compiledScene, profile = null, options = {}
                         runtimeMacros: runItem.runtimeMacros,
                     });
                 } catch (err) {
-                    if (!reportSidePromptHistoryConflict(err, runItem.name || tpl.name)) throw err;
+                    if (isStmbStopError(err)) throw err;
+                    reportSidePromptHistoryConflict(err, runItem.name || tpl.name);
+                    failures.push(runItem.name || tpl.name);
                     continue;
                 }
                 const lbs = getEffectiveLorebookSettingsForTemplate(tpl);
                 const { defaults, entryOverrides } = makeUpsertParamsFromLorebook(lbs, runItem.runtimeMacros || {});
                 preparedItems.push({
+                    identity,
                     tpl,
                     lore,
                     compiledScene,
@@ -1802,7 +1838,9 @@ export async function runAfterMemory(compiledScene, profile = null, options = {}
             }
             for (let index = 0; index < preparedItems.length; index++) {
                 const item = preparedItems[index];
-                enqueueStmbJob(buildSidePromptJob({
+                throwIfStmbStopped(runEpoch);
+                options.checkCancelled?.();
+                const child = enqueueStmbJob(buildSidePromptJob({
                     tpl: item.tpl,
                     lore: item.lore,
                     compiledScene,
@@ -1815,8 +1853,12 @@ export async function runAfterMemory(compiledScene, profile = null, options = {}
                     parentJobId: options.parentJobId || '',
                     parentJobOrder: index + Math.max(0, Number(options.parentJobOrderOffset) || 0),
                 }));
-                queued++;
+                if (child) {
+                    options.queuedIdentities?.push(item.identity);
+                    queued++;
+                } else failures.push(item.tpl.name);
             }
+            if (failures.length) throw new Error(tr('STMemoryBooks_Jobs_Failed', 'Failed') + ': ' + failures.join(', '));
             if (queued > 0 && showNotifications) {
                 toastr.info(__st_t_tag`Side Prompts after memory queued: ${queued}.`, 'STMemoryBooks');
             }
@@ -2014,6 +2056,7 @@ export async function runAfterMemory(compiledScene, profile = null, options = {}
         }
     } catch (outer) {
         if (isStmbStopError(outer)) return;
+        if (options.parentJobId) throw outer;
         // No lorebook => do nothing
     } finally {
         parentTask.finish();

@@ -2016,7 +2016,11 @@ Use Retry All to restore the combined workflow; use Retry Memory when tracker wo
 
 Queued runs of one Side Prompt that write the same lorebook entry form a lane. Each run updates the report the previous run saved, so a lane runs one job at a time, in the order the jobs were queued. Different Side Prompts still run side by side up to **How many concurrent prompts to run at once**; that limit no longer lets two runs of the same Side Prompt run together. Memory Assistance jobs run beside Side Prompts, one Memory Assistance job at a time, instead of waiting for every running Side Prompt to finish and holding back everything queued behind them. A queued Side Prompt reads its entry's latest report when it starts, not when it was queued, so a catch-up that queues many ranges builds each report on the one before it.
 
-When a lane run fails, is blocked, or is canceled while later runs of that lane are still queued, those later runs are **Paused** instead of running on top of a missing report. Other Side Prompts keep running. The run that paused the lane offers:
+**Pause** on a Side Prompt card lets the current request finish. Later runs, including follow-ups from new Memories, wait in order. Manual pauses survive reloads even when the tracker has no waiting runs. **Resume** releases that tracker. **Resume All** releases all manual pauses in this chat. Neither retries cancellations or overrides a failure.
+
+**Cancel** skips just the selected run. Its successors use the latest saved report. The canceled run stays in the drawer until dismissed or retried. The drawer's **Retry All** retries failed, blocked and canceled jobs in this chat, respecting manual pauses. Automatic tracker retries from the drawer skip ranges already covered by a newer checkpoint. Retrying a Memory with a saved receipt resumes follow-up work. A preparation error in one tracker leaves other trackers eligible to run. A retry skips tracker requests already queued by that Memory.
+
+When a lane run fails or is blocked while later runs of that lane are still queued, those later runs are **Paused** instead of running on top of a missing report. Other Side Prompts keep running. The run that paused the lane offers:
 
 - **Retry:** rerun it first, then continue the paused runs in order.
 - **Skip:** continue the paused runs without rerunning it.
@@ -2039,7 +2043,17 @@ A Side Prompt that already has runs queued, running, or paused is skipped, and t
 
 ### Grouped runs
 
-Two or more runs of the same Side Prompt (or other jobs with the same title) show as one collapsible card with run counts by status and the run in progress, or the next queued run. **Show runs** lists each run; **Cancel waiting** cancels the group's queued and paused runs and leaves a running one alone. Runs that need attention (Needs Review, failed, blocked, or the run that paused a lane) keep their own card so their buttons stay visible.
+Each Side Prompt and each group of other jobs sharing a title appear as one collapsible card with run counts by status and the run in progress, or the next queued run. **Show runs** lists each run; **Cancel waiting** cancels the group's queued and paused runs and leaves a running one alone. Runs that need attention (Needs Review, failed, blocked, or the run that paused a lane) keep their own card so their buttons stay visible.
+
+### Queue settings and automatic compaction
+
+**Queue settings** in the Jobs drawer controls global defaults. **Compaction** on a Side Prompt card overrides those defaults for that template across chats. Clear the Default checkbox to customize it. Automatic compaction is off initially. Enabling it permits one extra model request per oversized queued Side Prompt response using that run's connection. The extra request can incur provider charges.
+
+The extension measures the returned text before preview and save. A zero word setting reads the instruction "Absolute ceiling for the entire report: 1500 words." with your number substituted. Without that instruction, zero disables the word check. Token estimates use four characters per token, as in manual compaction. Zero disables that check. Either exceeded limit triggers compaction. Other trackers can continue within the configured concurrency limit.
+
+The unabridged response is backed up in browser storage first. **Original content** opens the current chat's local backups, including earlier runs after their cards have been dismissed. Backups remain on that browser until its storage is cleared. If backup or compaction fails, or the result is blank, longer, or still over a limit, the original goes to the normal preview and save path with a warning. No text is cut off. User edits in preview take precedence. A waiting tracker refreshes the prior report when it starts. An already submitted request keeps its original input.
+
+The optional request timeout applies to queued Memory generation, individual Side Prompt generation and automatic compaction. It defaults to off. **Stop waiting** appears after ten minutes. A timed-out generation follows normal failure and retry rules. A timed-out compaction keeps the original. The wait timer measures time since a request started, not provider progress. Returning to the tab rechecks deadlines, queue ownership and eligible jobs. A suspended browser cannot execute timers until it wakes.
 
 ### Reload and closing the tab
 

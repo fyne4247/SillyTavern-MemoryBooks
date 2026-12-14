@@ -724,6 +724,18 @@ p.stmb-help-drawer-copy {
     background: rgba(255, 255, 255, 0.03);
 }
 
+.stmb-jobs-group-header .stmb-jobs-row-main {
+    flex: 1 1 15rem;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.stmb-jobs-actions .menu_button,
+.stmb-jobs-row-actions .menu_button {
+    width: auto;
+    white-space: normal;
+}
+
 .stmb-jobs-row-actions {
     display: flex;
     flex-flow: row wrap;
@@ -746,6 +758,8 @@ p.stmb-help-drawer-copy {
 }
 
 .stmb-jobs-group > .stmb-jobs-group-header {
+    flex-wrap: wrap;
+    align-items: center;
     border: 0;
 }
 

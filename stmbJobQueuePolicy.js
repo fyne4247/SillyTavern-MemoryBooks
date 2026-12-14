@@ -137,8 +137,9 @@ export function buildPersistedQueue(stores, now = Date.now()) {
             while (laneEntries.length > 0 && laneEntries[laneEntries.length - 1].jobs.length === 0) laneEntries.pop();
             heldLanes.push(...laneEntries);
         }
-        if (jobs.length === 0 && heldLanes.length === 0) continue;
-        result.stores[chatKey] = { jobs, heldLanes };
+        const pauses = [...(store.pauses || [])];
+        if (!jobs.length && !heldLanes.length && !pauses.length) continue;
+        result.stores[chatKey] = { jobs, heldLanes, pauses };
     }
     return result;
 }
@@ -174,7 +175,7 @@ export function listPersistedJobIds(value) {
 
 /**
  * Groups job rows for display. Rows that share a key become one group placed where its first
- * row would be; a key with one row, or a row that cannot be grouped, stays a plain row.
+ * row would be. A tracker keeps its controls even for a single run.
  * @param {object[]} rows rows in display order
  * @param {{ keyFor: (row: object) => string, canGroup: (row: object) => boolean }} options
  * @returns {Array<{kind: 'job', job: object} | {kind: 'group', key: string, jobs: object[]}>}
@@ -193,7 +194,7 @@ export function groupJobRows(rows = [], { keyFor, canGroup }) {
     for (const row of rows) {
         const key = canGroup(row) ? keyFor(row) : '';
         const group = key ? members.get(key) : null;
-        if (!group || group.length < 2) {
+        if (!group || (group.length < 2 && !row.laneKey)) {
             out.push({ kind: 'job', job: row });
             continue;
         }
@@ -204,7 +205,7 @@ export function groupJobRows(rows = [], { keyFor, canGroup }) {
     return out;
 }
 
-const IN_FLIGHT_STATES = new Set(['running', 'capturing_scene', 'assembling_prompt', 'generating', 'awaiting_approval', 'needs_review', 'saving', 'post_save']);
+const IN_FLIGHT_STATES = new Set(['running', 'capturing_scene', 'assembling_prompt', 'generating', 'compacting', 'awaiting_approval', 'needs_review', 'saving', 'post_save']);
 
 /**
  * Counts a group's rows by state and picks the one to show on the card: the run in flight, else

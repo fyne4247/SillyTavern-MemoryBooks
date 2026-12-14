@@ -15,7 +15,8 @@ function jobsHarness(saved, { localStorage } = {}) {
         .replace(/^import[\s\S]*?;\r?\n/gm, '').replace(/^export /gm, '');
     const deps = {
         ...lanePolicy, ...retryPolicy, ...queuePolicy,
-        POPUP_RESULT: { CUSTOM1: 1001 }, structuredClone, console, setTimeout, clearTimeout, AbortController,
+        POPUP_RESULT: { CUSTOM1: 1001 }, structuredClone, console, setTimeout, clearTimeout, AbortController, DOMException,
+        escapeHtml: String, tr: (_, fallback, args) => fallback.replace('{{count}}', args?.count),
         translate: fallback => fallback,
         createViewSort: () => ({ field: null, direction: 1, order: rows => rows, reset() {} }),
         extension_settings: { STMemoryBooks: { moduleSettings: { sidePromptsMaxConcurrent: 2 } } },
@@ -42,7 +43,16 @@ function jobsHarness(saved, { localStorage } = {}) {
         queueOwner = true;
         const store = () => jobStores.get(getStmbChatKey());
         const click = dataset => handlePanelClick({ target: { closest: () => ({ dataset }) } });
-        return { cancelAllStmbJobs, startQueuePersistence, enqueueStmbJob, registerStmbJobExecutor, restorePersistedQueue, persistQueueNow, store, click,
+        const render = () => {
+            jobsRows = {}; jobsSummary = {}; jobsActions = {};
+            topBarButton = { setAttribute() {} };
+            topBarBadge = { style: {}, classList: { toggle() {} } };
+            jobsUiInitialized = true;
+            renderStmbJobsUi();
+            jobsUiInitialized = false;
+            return { html: jobsRows.innerHTML, actions: jobsActions.innerHTML, summary: jobsSummary.textContent };
+        };
+        return { render, hasActiveStmbJobs, cancelAllStmbJobs, startQueuePersistence, enqueueStmbJob, registerStmbJobExecutor, restorePersistedQueue, persistQueueNow, store, click,
             hasActiveStmbSidePromptLane, getJobGroupKey, cloneJobForView, getStmbChatKey, checkQueueOwnership,
             setRestored: value => { queueRestored = value; } };
     })()`, deps);
@@ -303,4 +313,65 @@ test('failed storage writes do not transfer jobs another tab cannot recover', as
     const jobs = api.store().runningJobs;
     assert.equal(jobs.find(job => job.title === 'Assess').cancelled, true);
     assert.equal(jobs.find(job => job.title === 'Plot').cancelled, false);
+});
+
+test('a manual pause with no pending runs survives reload and remains controllable', async () => {
+    const saved = new Map();
+    const api = jobsHarness(saved);
+    await api.restorePersistedQueue();
+    api.registerStmbJobExecutor('sidePrompt', async () => {});
+    api.enqueueStmbJob(tracker('Assess', '1-10'));
+    await flush();
+    assert.match(api.render().html, /pause-track/);
+    api.click({ action: 'pause-track', lane: encodeURIComponent('Book\u0000Assess') });
+    api.click({ action: 'dismiss-terminal' });
+    await api.persistQueueNow();
+    const next = jobsHarness(saved);
+    const started = [];
+    next.registerStmbJobExecutor('sidePrompt', job => started.push(job.title));
+    await next.restorePersistedQueue();
+    assert.match(next.render().actions, /resume-all/);
+    next.enqueueStmbJob(tracker('Assess', '11-20'));
+    assert.equal(next.hasActiveStmbJobs(next.getStmbChatKey()), false);
+    assert.equal(next.render().summary, '1 paused');
+    assert.match(next.render().html, /resume-track/);
+    assert.deepEqual(started, []);
+    next.click({ action: 'resume-all' });
+    await flush();
+    assert.deepEqual(started, ['Assess']);
+});
+
+test('Stop waiting releases a hung provider and Retry All remains accessible', async () => {
+    const api = jobsHarness(new Map());
+    let signal;
+    api.registerStmbJobExecutor('sidePrompt', async (job, context) => {
+        await context.request(value => { signal = value; return new Promise(() => {}); });
+    });
+    api.enqueueStmbJob(tracker('Plot', '1-10'));
+    await flush();
+    const active = api.store().runningJobs[0];
+    api.click({ action: 'stop-request', jobId: active.id });
+    await flush();
+    assert.ok(signal.aborted);
+    assert.equal(api.store().runningJobs.length, 0);
+    assert.equal(api.store().recentHistory[0].state, 'failed');
+    assert.match(api.render().actions, /retry-visible/);
+});
+
+test('returning to a visible tab stops an overdue request without waiting for suspended timers', async () => {
+    const localStorage = sharedLocalStorage();
+    const api = jobsHarness(new Map(), { localStorage });
+    await api.restorePersistedQueue();
+    api.startQueuePersistence();
+    let signal;
+    api.registerStmbJobExecutor('sidePrompt', async (job, context) => {
+        await context.request(value => { signal = value; return new Promise(() => {}); });
+    });
+    api.enqueueStmbJob(tracker('Assess', '1-10'));
+    await flush();
+    api.store().runningJobs[0].requestDeadline = Date.now() - 1;
+    localStorage.visibilitychange(false);
+    await flush();
+    assert.ok(signal.aborted);
+    assert.equal(api.store().recentHistory[0].state, 'failed');
 });

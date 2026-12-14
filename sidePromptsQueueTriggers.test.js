@@ -30,6 +30,9 @@ function sidePromptsHarness({ chatLength = 40, interval = 10 } = {}) {
     const source = readFileSync(new URL('./sidePrompts.js', import.meta.url), 'utf8')
         .replace(/^import[\s\S]*?;\r?\n/gm, '').replace(/^export /gm, '');
     const deps = {
+        clampInt: value => Number(value), resolveAutomaticSidePromptSet: () => ({}),
+        listByTrigger: async () => [tpl, { ...tpl, key: 'plot', name: 'Plot' }],
+        __st_t_tag: strings => strings.join(''),
         ...catchupPolicy, createIntervalLaneWaits, findStrippedConnectionKey, structuredClone,
         console: { log() {}, debug() {}, warn() {}, error() {} },
         chat: Array.from({ length: chatLength }, (_, i) => ({ mes: `m${i}` })),
@@ -79,7 +82,10 @@ function sidePromptsHarness({ chatLength = 40, interval = 10 } = {}) {
             range: compiledScene.metadata,
             readFromChat: compiledScene.readFromChat,
         });
-        return { runSidePromptCatchup, evaluateTrackers, restoreConnectionSecret };
+        getEffectiveLorebookSettingsForTemplate = () => ({});
+        makeUpsertParamsFromLorebook = () => ({});
+        reportSidePromptHistoryConflict = () => false;
+        return { runAfterMemory, runSidePromptCatchup, evaluateTrackers, restoreConnectionSecret };
     })()`, Object.assign(deps, { state, runItem }));
     const notify = () => { for (const listener of [...state.listeners]) listener(); };
     const runTimers = async () => {
@@ -208,4 +214,16 @@ test('Stop also invalidates a pending interval timer', async () => {
     state.restoring = false;
     await runTimers();
     assert.equal(state.queued.length, 0);
+});
+
+test('one preparation failure leaves other trackers queued and retries only the missing tracker', async () => {
+    const { api, state } = sidePromptsHarness();
+    const options = { parentJobId: 'saved', queuedIdentities: [], sceneMarkers: {}, sceneContext: {} };
+    const scene = { metadata: { sceneStart: 1, sceneEnd: 10 } };
+    state.onPrepare = () => { state.onPrepare = null; throw new Error('unavailable'); };
+    await assert.rejects(api.runAfterMemory(scene, null, options), /Assess/);
+    assert.equal(state.queued.length, 1);
+    await api.runAfterMemory(scene, null, options);
+    assert.equal(state.queued.length, 2);
+    assert.equal(options.queuedIdentities.length, 2);
 });

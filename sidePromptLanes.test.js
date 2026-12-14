@@ -26,7 +26,7 @@ function jobsHarness({ limit = 7 } = {}) {
     };
     const api = vm.runInNewContext(`(function () { ${source}
         jobsEnabled = true;
-        const click = (action, jobId) => handlePanelClick({ target: { closest: () => ({ dataset: { action, jobId } }) } });
+        const click = (action, jobId, lane) => handlePanelClick({ target: { closest: () => ({ dataset: { action, jobId, lane: encodeURIComponent(lane || "") } }) } });
         const store = () => jobStores.get(getStmbChatKey());
         const runNow = () => {
             for (const job of store().queue) job.notBefore = 0;
@@ -41,7 +41,14 @@ function jobsHarness({ limit = 7 } = {}) {
         };
         const pauses = () => [...store().heldLanes.values()].flat()
             .map(segment => ({ blocker: segment.blockerId, jobs: segment.jobs.map(job => job.title) }));
-        return { enqueueStmbJob, registerStmbJobExecutor, click, store, getCurrentStoreRows, runNow, setEnabled, laneButtons, pauses };
+        // Simulate a pause saved by versions where Cancel also held successors.
+        const legacyPause = id => {
+            const job = store().queue.find(item => item.id === id);
+            const index = store().queue.indexOf(job);
+            click('cancel-job', id);
+            holdLaneAfter(store(), job, index);
+        };
+        return { legacyPause, enqueueStmbJob, registerStmbJobExecutor, click, store, getCurrentStoreRows, runNow, setEnabled, laneButtons, pauses };
     })()`, deps);
     return api;
 }
@@ -232,7 +239,7 @@ test('a retried job shows its original detail, not the cancel or failure text', 
     assert.equal(retried.detail, 'Messages 61-70');
 });
 
-test('canceling a queued run in the middle of a lane holds only the runs after it', async () => {
+test('canceling a queued run leaves successors runnable and retry restores the original order', async () => {
     const api = jobsHarness({ limit: 7 });
     const runs = controlledExecutor(api);
     for (const range of ['1-10', '11-20', '21-30', '31-40']) {
@@ -244,7 +251,7 @@ test('canceling a queued run in the middle of a lane holds only the runs after i
     let states = rowStates(api);
     assert.equal(states['Status 11-20'], 'queued');
     assert.equal(states['Status 21-30'], 'canceled');
-    assert.equal(states['Status 31-40'], 'held');
+    assert.equal(states['Status 31-40'], 'queued');
 
     await runs.finish('Status 1-10');
     assert.deepEqual(runs.running(), ['Status 11-20']);
@@ -292,7 +299,7 @@ test('an earlier failure while later runs are paused keeps both pauses in order'
         api.enqueueStmbJob(tracker('Status', range));
     }
     const row = (title, state) => api.getCurrentStoreRows().find(item => item.title === title && (!state || item.state === state));
-    api.click('cancel-job', row('Status 21-30').id);
+    api.legacyPause(row('Status 21-30').id);
     await runs.finish('Status 1-10', new Error('provider error'));
     let states = rowStates(api);
     assert.equal(states['Status 11-20'], 'held');
@@ -318,7 +325,7 @@ test('skipping a later pause does not run past an earlier failed run', async () 
         api.enqueueStmbJob(tracker('Status', range));
     }
     const row = (title, state) => api.getCurrentStoreRows().find(item => item.title === title && (!state || item.state === state));
-    api.click('cancel-job', row('Status 21-30').id);
+    api.legacyPause(row('Status 21-30').id);
     await runs.finish('Status 1-10');
     await runs.finish('Status 11-20', new Error('provider error'));
     // 11-20 now pauses the lane too, so it offers Skip and Cancel paused.
@@ -394,7 +401,7 @@ test('an earlier failure with nothing of its own paused stops pausing once the l
         api.enqueueStmbJob(tracker('Status', range));
     }
     const row = (title, state) => api.getCurrentStoreRows().find(item => item.title === title && (!state || item.state === state));
-    api.click('cancel-job', row('Status 11-20').id);
+    api.legacyPause(row('Status 11-20').id);
     await runs.finish('Status 1-10', new Error('provider error'));
     // 1-10 failed ahead of the canceled 11-20; 21-30 is paused behind 11-20, and 1-10 keeps that pause waiting.
     const first = row('Status 1-10', 'failed').id;
@@ -521,4 +528,46 @@ test('a consolidation is not retried over memories another consolidation has que
     await new Promise(resolve => setImmediate(resolve));
     api.click('retry-job', failedA.id);
     assert.equal(pending.length, 1);
+});
+
+test('pausing every tracker lets memory finish and keeps all follow-ups until Resume All', async () => {
+    const api = jobsHarness();
+    const runs = controlledExecutor(api);
+    const names = ['Status', 'Plot'];
+    for (const name of names) {
+        api.enqueueStmbJob(tracker(name, '1'));
+        api.click('pause-track', '', 'Book\u0000' + name);
+        api.enqueueStmbJob(tracker(name, '2'));
+    }
+    let saved = false;
+    api.registerStmbJobExecutor('memory', async (job, context) => {
+        saved = true;
+        for (const name of names) context.enqueue(tracker(name, '3'));
+    });
+    api.enqueueStmbJob({ type: 'memory', title: 'Scene' });
+    for (const name of names) await runs.finish(name + ' 1');
+    assert.equal(saved, true);
+    assert.equal(api.getCurrentStoreRows().filter(row => row.manualPause).length, 4);
+    const middle = api.getCurrentStoreRows().find(row => row.title === 'Status 2');
+    api.click('cancel-job', middle.id);
+    api.click('resume-all');
+    assert.deepEqual(runs.running().sort(), ['Plot 2', 'Status 3']);
+    assert.equal(rowStates(api)['Status 2'], 'canceled');
+    await runs.finish('Plot 2');
+    assert.ok(runs.running().includes('Plot 3'));
+});
+
+test('Retry All restores only stopped runs and respects explicit pauses', async () => {
+    const api = jobsHarness();
+    const runs = controlledExecutor(api);
+    api.enqueueStmbJob(tracker('Plot', '1'));
+    api.click('pause-track', '', 'Book\u0000Plot');
+    api.enqueueStmbJob(tracker('Plot', '2'));
+    api.click('cancel-job', api.store().queue[0].id);
+    await runs.finish('Plot 1');
+    api.click('retry-visible');
+    assert.equal(api.store().queue.length, 1);
+    assert.deepEqual(runs.running(), []);
+    api.click('resume-track', '', 'Book\u0000Plot');
+    assert.deepEqual(runs.started, ['Plot 1', 'Plot 2']);
 });

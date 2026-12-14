@@ -6313,7 +6313,7 @@ async function completeQueuedMemoryPostSave({
     const retryMemoryAssistanceJobs = retryJobSnapshots.filter(
       (snapshot) => String(snapshot?.type || "") === "memoryAssistance",
     );
-    const memoryAssistanceJobs = retryMemoryAssistanceJobs.length > 0
+    const memoryAssistanceJobs = retryMemoryAssistanceJobs.length > 0 || payload.assistanceQueued
       ? retryMemoryAssistanceJobs
       : buildQueuedMemoryAssistanceJobs({
           lorebookNames: Array.isArray(lorebookNames) && lorebookNames.length > 0 ? lorebookNames : [lorebookName],
@@ -6331,6 +6331,7 @@ async function completeQueuedMemoryPostSave({
           : index,
       });
     }
+    payload.assistanceQueued = true;
     try {
       jobContext.setState("post_save", { detail: translate("Running after-memory side prompts", "STMemoryBooks_Jobs_PostSaveRunningSidePrompts") });
       await runAfterMemory(compiledScene, profileSettings, {
@@ -6343,9 +6344,12 @@ async function completeQueuedMemoryPostSave({
         parentJobId: job.id,
         parentJobOrderOffset: retryJobSnapshots.length > 0 ? 0 : memoryAssistanceJobs.length,
         retryJobSnapshots,
+        queuedIdentities: payload.queuedIdentities ??= [],
+        checkCancelled: () => jobContext.throwIfCancelled(),
       });
     } catch (error) {
       console.warn("STMemoryBooks: queued after-memory side prompts failed:", error);
+      throw error;
     }
   }
 
@@ -6402,11 +6406,11 @@ async function executeQueuedMemoryJob(job, jobContext) {
     return;
   }
 
-  jobContext.setState("generating", { detail: profileSettings.name || "Memory" });
-  const memoryResult = await createMemory(compiledScene, profileSettings, {
+  jobContext.setState("generating", { detail: profileSettings.name ? translate("Profile", "STMemoryBooks_Profile") + ": " + profileSettings.name : "Memory" });
+  const memoryResult = await jobContext.request(signal => createMemory(compiledScene, profileSettings, {
     tokenWarningThreshold: payload.tokenThreshold,
-    signal: jobContext.signal,
-  });
+    signal,
+  }));
   jobContext.throwIfCancelled();
 
   let finalMemoryResult = memoryResult;
