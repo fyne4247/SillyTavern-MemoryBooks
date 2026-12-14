@@ -42,8 +42,11 @@ function sidePromptsHarness({ chatLength = 40, interval = 10 } = {}) {
         setTimeout: (fn, ms) => { const timer = { fn, ms }; state.timers.push(timer); return timer; },
         clearTimeout: timer => { state.timers = state.timers.filter(item => item !== timer); },
         createStmbInFlightTask: () => ({ epoch: 1, finish() {} }),
-        throwIfStmbStopped() {},
-        isStmbStopError: () => false,
+        throwIfStmbStopped() { if (state.stopped) throw new Error('stop'); },
+        getStmbStopEpoch: () => Number(!!state.stopped),
+        isStmbQueueRestoring: () => !!state.restoring,
+        didStmbLaneComplete: () => !state.cancelled,
+        isStmbStopError: err => err.message === 'stop',
         areStmbJobsEnabled: () => true,
         getCurrentStmbChatRef: () => ({ chatId: state.chatKey }),
         getStmbChatKey: ref => String(ref?.chatId || state.chatKey),
@@ -69,7 +72,7 @@ function sidePromptsHarness({ chatLength = 40, interval = 10 } = {}) {
             state.onCompile?.(start, end);
             return { metadata: { sceneStart: start, sceneEnd: end }, readFromChat: getStmbChatKey() };
         };
-        prepareSidePromptRun = async () => ({ finalPrompt: 'p', conn: {}, unifiedTitle: 'Assess' });
+        prepareSidePromptRun = async () => { state.onPrepare?.(); return { finalPrompt: 'p', conn: {}, unifiedTitle: 'Assess' }; };
         buildSidePromptJob = ({ compiledScene, chatRef = null, chatKey = null }) => ({
             type: 'sidePrompt',
             chatKey: chatKey || getStmbChatKey(chatRef || getCurrentStmbChatRef()),
@@ -157,4 +160,52 @@ test('a resumed run takes the API key of the profile it came from, and never ano
     state.profiles = state.profiles.slice(0, 1);
     assert.throws(() => api.restoreConnectionSecret(stored), error => error.name === 'StmbJobNeedsReview' && /no longer saved/.test(error.message));
     assert.throws(() => api.restoreConnectionSecret({ ...stored, profileKey: undefined }), error => error.name === 'StmbJobNeedsReview');
+});
+
+test('Stop during prompt preparation prevents the last catch-up enqueue', async () => {
+    const { api, state } = sidePromptsHarness({ chatLength: 10 });
+    state.onPrepare = () => { state.stopped = true; };
+    await api.runSidePromptCatchup('');
+    assert.equal(state.stopped, true);
+    assert.equal(state.queued.length, 0);
+});
+
+test('canceling the last run drops the interval wait', async () => {
+    const { api, state, notify } = sidePromptsHarness();
+    state.activeLanes.add('A|Book|Assess');
+    await api.evaluateTrackers();
+    state.cancelled = true;
+    state.activeLanes.clear();
+    notify();
+    assert.equal(state.listeners.size + state.timers.length, 0);
+});
+
+test('an interval waits for queue restoration before checking the tracker', async () => {
+    const { api, state, runTimers } = sidePromptsHarness();
+    state.restoring = true;
+    await api.evaluateTrackers();
+    assert.equal(state.queued.length, 0);
+    state.restoring = false;
+    await runTimers();
+    assert.equal(state.queued.length, 1);
+});
+
+test('full memory ranges include hidden content without issuing chat commands', async () => {
+    const source = readFileSync(new URL('./messageRange.js', import.meta.url), 'utf8')
+        .replace(/^import.*$/gm, '').replace(/^export /gm, '');
+    const compile = vm.runInNewContext(source + '\ncompileMessageRange', {
+        createSceneRequest: (start, end) => ({ start, end }),
+        compileScene: (range, options) => options.includeHiddenMessages && range.end === 9,
+    });
+    assert.equal(await compile(0, 9, { includeHiddenMessages: true }), true);
+});
+
+test('Stop also invalidates a pending interval timer', async () => {
+    const { api, state, runTimers } = sidePromptsHarness();
+    state.restoring = true;
+    await api.evaluateTrackers();
+    state.stopped = true;
+    state.restoring = false;
+    await runTimers();
+    assert.equal(state.queued.length, 0);
 });

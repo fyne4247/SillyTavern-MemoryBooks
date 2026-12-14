@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import test from 'node:test';
+import * as retryPolicy from './stmbJobRetryPolicy.js';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { readFileSync } from 'node:fs';
@@ -13,7 +14,7 @@ function jobsHarness() {
     const source = readFileSync(new URL('./stmbJobs.js', import.meta.url), 'utf8')
         .replace(/^import[\s\S]*?;\r?\n/gm, '').replace(/^export /gm, '');
     const deps = {
-        ...lanePolicy,
+        ...lanePolicy, ...retryPolicy,
         ...queuePolicy,
         POPUP_RESULT: { CUSTOM1: 1001 }, structuredClone, console, setTimeout, clearTimeout, AbortController,
         createViewSort: () => ({ field: null, direction: 1, order: rows => rows, reset() {} }),

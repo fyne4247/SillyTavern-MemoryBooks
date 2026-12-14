@@ -31,6 +31,8 @@ import {
     getCurrentStmbChatRef,
     getStmbChatKey,
     hasActiveStmbSidePromptLane,
+    didStmbLaneComplete,
+    isStmbQueueRestoring,
     registerStmbJobExecutor,
     subscribeToStmbJobs,
     withStmbWriteLane,
@@ -166,8 +168,8 @@ function countVisibleMessagesSince(exclusiveStart, inclusiveEnd) {
  * Compile a scene safely for [start, end], optionally unhiding the range first
  * when the global unhide-before-memory setting is enabled.
  */
-async function compileRange(start, end) {
-    return compileMessageRange(start, end);
+async function compileRange(start, end, options) {
+    return compileMessageRange(start, end, options);
 }
 
 /**
@@ -1038,14 +1040,15 @@ async function wasSavedBeforeReload(payload, lorebookName) {
     const since = Number(payload?.resumedFromRunningAt || 0);
     const tpl = payload?.tpl;
     const sceneEnd = Number(payload?.compiledScene?.metadata?.sceneEnd);
-    if (!since || !tpl?.key || !payload?.sidePromptHistory || !Number.isFinite(sceneEnd)) return false;
+    if (!tpl?.key || !payload?.sidePromptHistory || !Number.isFinite(sceneEnd)) return false;
     try {
         const fresh = await withStmbWriteLane({ type: 'lorebook', name: lorebookName }, () => loadWorldInfo(lorebookName));
         if (!fresh?.entries) return false;
         const latest = resolveSidePromptHistory(fresh, payload.sidePromptHistory).latest;
         const savedEnd = Number(latest?.[`STMB_sp_${tpl.key}_lastMsgId`]);
         const savedAt = Date.parse(latest?.[`STMB_sp_${tpl.key}_lastRunAt`] || '');
-        return savedEnd === sceneEnd && Number.isFinite(savedAt) && savedAt >= since;
+        if (savedEnd > sceneEnd && ['catchup', 'onInterval', 'onAfterMemory'].includes(payload.trigger)) return true;
+        return since > 0 && savedEnd === sceneEnd && Number.isFinite(savedAt) && savedAt >= since;
     } catch (error) {
         console.warn(`${MODULE_NAME}: could not check whether a resumed run was already saved`, error);
         return false;
@@ -1059,7 +1062,7 @@ async function executeQueuedSidePromptJob(job, context) {
     if (!tpl || !payload.finalPrompt || !payload.conn || !payload.unifiedTitle || !lorebookName) {
         throw new Error('Side prompt job snapshot is incomplete.');
     }
-    if (payload.resumedFromRunningAt) {
+    if (job.restoredAt || payload.resumedFromRunningAt) {
         const alreadySaved = await wasSavedBeforeReload(payload, lorebookName);
         delete payload.resumedFromRunningAt;
         if (alreadySaved) {
@@ -1416,9 +1419,12 @@ function scheduleIntervalReevaluation(delayMs = 0) {
     const dueAt = Date.now() + Math.max(0, delayMs);
     if (intervalReevaluationTimer && intervalReevaluationDueAt <= dueAt) return;
     if (intervalReevaluationTimer) clearTimeout(intervalReevaluationTimer);
+    const epoch = getStmbStopEpoch();
+    const chatKey = getStmbChatKey();
     intervalReevaluationDueAt = dueAt;
     intervalReevaluationTimer = setTimeout(() => {
         intervalReevaluationTimer = null;
+        if (epoch !== getStmbStopEpoch() || chatKey !== getStmbChatKey()) return;
         evaluateTrackers().catch(error => console.warn(`${MODULE_NAME}: interval re-check failed`, error));
     }, Math.max(0, delayMs));
 }
@@ -1434,7 +1440,7 @@ function handleIntervalLaneJobsChanged() {
     const chatKey = getStmbChatKey();
     let recheck = false;
     for (const [key, lane] of drained) {
-        if (lane.chatKey === chatKey) recheck = true;
+        if (lane.chatKey === chatKey && didStmbLaneComplete(chatKey, lane.lorebookName, lane.unifiedTitle)) recheck = true;
         else getIntervalLaneWaits().done(key);
     }
     if (recheck) scheduleIntervalReevaluation(0);
@@ -1449,6 +1455,10 @@ function waitForIntervalLane(chatKey, lorebookName, unifiedTitle) {
  * Evaluate tracker prompts and fire if thresholds are met
  */
 export async function evaluateTrackers() {
+    if (areStmbJobsEnabled() && isStmbQueueRestoring()) {
+        scheduleIntervalReevaluation(5000);
+        return;
+    }
     const parentTask = createStmbInFlightTask('SidePrompts:onInterval');
     const evalEpoch = parentTask.epoch;
     try {
@@ -1544,6 +1554,7 @@ export async function evaluateTrackers() {
             }
 
             if (areStmbJobsEnabled()) {
+                throwIfStmbStopped(evalEpoch);
                 ensureSidePromptJobExecutorRegistered();
                 enqueueStmbJob(buildSidePromptJob({
                     tpl,
@@ -2447,7 +2458,9 @@ export async function runSidePromptCatchup(rawArgs = '', options = {}) {
                 let compiled;
                 let prepared;
                 try {
-                    compiled = await compileRange(chunk.start, chunk.end);
+                    compiled = await compileRange(chunk.start, chunk.end, { includeHiddenMessages: perMemory });
+                    throwIfStmbStopped(runEpoch);
+                    if (!stillOriginChat()) break;
                     prepared = await prepareSidePromptRun({
                         tpl,
                         loreData: lore.data,
@@ -2465,6 +2478,7 @@ export async function runSidePromptCatchup(rawArgs = '', options = {}) {
                     }));
                     break;
                 }
+                throwIfStmbStopped(runEpoch);
                 // Compiling and preparing read the open chat; drop this run if another chat was opened meanwhile.
                 if (!stillOriginChat()) break;
                 const queuedJob = enqueueStmbJob(buildSidePromptJob({

@@ -119,7 +119,7 @@ export function buildPersistedQueue(stores, now = Date.now()) {
     const result = { version: JOB_QUEUE_STORAGE_VERSION, savedAt: now, stores: {} };
     for (const [chatKey, store] of stores) {
         const jobs = [
-            ...(store.running || []).map(job => serializeJobForStorage(job, { wasRunning: true })),
+            ...(store.running || []).filter(job => !job.cancelled).map(job => serializeJobForStorage(job, { wasRunning: true })),
             ...(store.queue || []).map(job => serializeJobForStorage(job)),
         ].filter(Boolean);
         const heldLanes = [];

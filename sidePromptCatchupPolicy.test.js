@@ -56,3 +56,8 @@ test('after-memory catch-up uses the ranges of this chat\'s memories past the ch
     assert.deepEqual(collectMemoryCatchupRanges(entries, { chatId: 'A', start: 10, end: 99 }), [{ start: 10, end: 19 }, { start: 20, end: 29 }, { start: 40, end: 49 }]);
     assert.deepEqual(collectMemoryCatchupRanges(entries, { chatId: 'A', start: 0, end: 29 }), [{ start: 0, end: 9 }, { start: 10, end: 19 }, { start: 20, end: 29 }]);
 });
+
+test('nested memories never rewind the checkpoint', () => {
+    const memories = [[0, 20], [5, 10]].map(([STMB_start, STMB_end]) => ({ stmemorybooks: true, STMB_start, STMB_end }));
+    assert.deepEqual(collectMemoryCatchupRanges(memories).map(range => range.end), [10, 20]);
+});

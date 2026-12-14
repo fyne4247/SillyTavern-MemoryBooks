@@ -99,6 +99,7 @@ const queueTabId = `stmb-tab-${Date.now().toString(16)}-${Math.random().toString
 let queueOwner = false;
 let queueRestored = false;
 let queueOwnerTimer = null;
+let firstOtherHeartbeat = null;
 let queuePersistTimer = null;
 // Jobs this tab last wrote to the saved queue. A tab that takes the queue over resumes these, so
 // this tab stops them when it loses ownership.
@@ -516,9 +517,9 @@ function cloneJobForView(job = {}) {
     };
 }
 
-function touchStore(store) {
+function touchStore(store, persist = true) {
     store.lastUpdated = Date.now();
-    schedulePersistQueue();
+    if (persist) schedulePersistQueue();
     notifyJobListeners();
 }
 
@@ -606,11 +607,14 @@ function persistQueueNow() {
         heldLanes: getHeldLanes(store),
         recentHistory: store.recentHistory,
     }]));
-    lastPersistedJobIds = new Set(listPersistedJobIds(saved));
+    const ids = new Set(listPersistedJobIds(saved));
     const write = countPersistedJobs(saved) > 0
         ? storage.setItem(QUEUE_STORAGE_KEY, saved)
         : storage.removeItem(QUEUE_STORAGE_KEY);
-    Promise.resolve(write).catch(error => console.warn(`${MODULE_NAME}: saving the job queue failed`, error));
+    return Promise.resolve(write).then(() => {
+        if (queueOwner) lastPersistedJobIds = ids;
+        else if (queueTakenByAnotherTab()) fenceTransferredJobs(ids);
+    }).catch(error => console.warn(`${MODULE_NAME}: saving the job queue failed`, error));
 }
 
 function reviveStoredJob(stored, { keepState = false } = {}) {
@@ -656,8 +660,10 @@ async function restorePersistedQueue() {
     } catch (error) {
         console.warn(`${MODULE_NAME}: reading the saved job queue failed`, error);
     }
+    if (!queueOwner) return;
     queueRestored = true;
-    if (!queueOwner || !isReadablePersistedQueue(saved)) return;
+    if (!isReadablePersistedQueue(saved)) return;
+    lastPersistedJobIds = new Set(listPersistedJobIds(saved));
 
     let restored = 0;
     for (const [chatKey, savedStore] of Object.entries(saved.stores)) {
@@ -714,9 +720,14 @@ async function restorePersistedQueue() {
 }
 
 function checkQueueOwnership() {
+    if (queueOwner && queueTakenByAnotherTab()) handleQueueOwnershipLost();
     const owned = claimQueueOwnership();
+    if (!owned && firstOtherHeartbeat === null) {
+        firstOtherHeartbeat = readQueueOwner(getQueueOwnerStorage())?.at ?? 0;
+    }
     if (owned && !queueOwner) {
         queueOwner = true;
+        queueRestored = false;
         restorePersistedQueue()
             .catch(error => console.warn(`${MODULE_NAME}: restoring the job queue failed`, error))
             .finally(() => schedulePersistQueue());
@@ -813,10 +824,27 @@ function startQueuePersistence() {
     if (queueOwnerTimer || typeof window === 'undefined') return;
     checkQueueOwnership();
     queueOwnerTimer = setInterval(checkQueueOwnership, QUEUE_OWNER_HEARTBEAT_MS);
+    document.addEventListener?.('visibilitychange', () => {
+        if (document.hidden) {
+            persistQueueNow();
+            return;
+        }
+        checkQueueOwnership();
+        for (const [key, store] of jobStores) {
+            if (store.queue.length) runNextJob(key).catch(error => console.warn(MODULE_NAME, error));
+        }
+    });
     window.addEventListener('beforeunload', handleBeforeUnload);
-    window.addEventListener('pagehide', releaseQueueOwnership);
+    window.addEventListener('pagehide', event => {
+        // A cached page can resume its existing executors. Keep its lease until takeover.
+        if (event.persisted) persistQueueNow();
+        else releaseQueueOwnership();
+    });
     window.addEventListener('pageshow', event => {
-        if (event.persisted) checkQueueOwnership();
+        if (!event.persisted) return;
+        const storage = getQueueOwnerStorage();
+        if (queueOwner && storage && readQueueOwner(storage)?.tabId !== queueTabId) handleQueueOwnershipLost();
+        checkQueueOwnership();
     });
 }
 
@@ -892,6 +920,7 @@ function buildContext(store, job) {
         job,
         signal: job.abortController.signal,
         isCancelled() {
+            if (queueOwner && queueTakenByAnotherTab()) handleQueueOwnershipLost();
             return job.abortController.signal.aborted || job.cancelled === true;
         },
         throwIfCancelled() {
@@ -908,19 +937,19 @@ function buildContext(store, job) {
                 job.detail = options.detail;
             }
             job.updatedAt = Date.now();
-            touchStore(store);
+            touchStore(store, false);
         },
         setDetail(detail) {
             if (this.isCancelled()) return;
             job.detail = String(detail || '');
             job.updatedAt = Date.now();
-            touchStore(store);
+            touchStore(store, false);
         },
         setResult(result) {
             if (this.isCancelled()) return;
             job.result = safeClone(result);
             job.updatedAt = Date.now();
-            touchStore(store);
+            touchStore(store, false);
         },
         patch(patch = {}) {
             if (this.isCancelled()) return;
@@ -1074,6 +1103,7 @@ function startQueuedJob(chatKey, store, job) {
 let lanePassRound = null;
 
 async function runNextJob(chatKey) {
+    if (queueOwner && queueTakenByAnotherTab()) handleQueueOwnershipLost();
     const store = ensureStore(chatKey);
     if (store.runnerActive || store.queue.length === 0) {
         return;
@@ -1227,6 +1257,19 @@ export function hasActiveStmbSidePromptLane(chatKey, lorebookName, unifiedTitle)
     if (!lane) return false;
     if (getHeldLanes(store).has(lane)) return true;
     return [...getRunningJobs(store), ...store.queue].some(job => getSidePromptLaneKey(job) === lane);
+}
+
+export function isStmbQueueRestoring() {
+    if (!queueOwnerTimer || queueRestored) return false;
+    const storage = getQueueOwnerStorage();
+    const owner = storage && readQueueOwner(storage);
+    return queueOwner || !owner || owner.at === firstOtherHeartbeat || Date.now() - Number(owner.at || 0) > QUEUE_OWNER_HEARTBEAT_MS * 2;
+}
+
+export function didStmbLaneComplete(chatKey, lorebookName, unifiedTitle) {
+    const lane = getSidePromptLaneKey({ type: 'sidePrompt', payload: { lorebookName, unifiedTitle } });
+    const last = jobStores.get(chatKey)?.recentHistory.find(job => getSidePromptLaneKey(job) === lane);
+    return last?.state === 'completed';
 }
 
 export function hasActiveStmbJobs(chatKey = null) {

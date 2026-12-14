@@ -21,9 +21,16 @@ function jobsHarness(saved, { localStorage } = {}) {
         extension_settings: { STMemoryBooks: { moduleSettings: { sidePromptsMaxConcurrent: 2 } } },
         guardPendingProgress: () => false,
         isProgressChatLoaded: () => true,
-        document: { getElementById: () => ({}) },
+        document: {
+            getElementById: () => ({}),
+            addEventListener(name, fn) {
+                if (localStorage) localStorage[name] = hidden => { this.hidden = hidden; fn(); };
+            },
+        },
         getContext: () => ({ characterId: 0, chatId: 'A', characters: [{ avatar: 'A.png', chat: 'A', name: 'A' }] }),
         localStorage,
+        window: { addEventListener(name, fn) { if (localStorage) localStorage[name] = fn; } },
+        setInterval: () => 1,
         localforage: {
             async getItem(key) { return saved.get(key) ?? null; },
             async setItem(key, value) { saved.set(key, structuredClone(value)); },
@@ -35,7 +42,7 @@ function jobsHarness(saved, { localStorage } = {}) {
         queueOwner = true;
         const store = () => jobStores.get(getStmbChatKey());
         const click = dataset => handlePanelClick({ target: { closest: () => ({ dataset }) } });
-        return { enqueueStmbJob, registerStmbJobExecutor, restorePersistedQueue, persistQueueNow, store, click,
+        return { cancelAllStmbJobs, startQueuePersistence, enqueueStmbJob, registerStmbJobExecutor, restorePersistedQueue, persistQueueNow, store, click,
             hasActiveStmbSidePromptLane, getJobGroupKey, cloneJobForView, getStmbChatKey, checkQueueOwnership,
             setRestored: value => { queueRestored = value; } };
     })()`, deps);
@@ -225,4 +232,75 @@ test('an automatic retry restored during its delay starts once the delay is over
     assert.deepEqual(started, []);
     await new Promise(resolve => setTimeout(resolve, 300));
     assert.deepEqual(started, ['retry']);
+});
+
+test('Stop excludes a still-settling request from the next reload', async () => {
+    const saved = new Map();
+    const api = jobsHarness(saved);
+    await api.restorePersistedQueue();
+    api.registerStmbJobExecutor('sidePrompt', () => new Promise(() => {}));
+    api.enqueueStmbJob(tracker('Assess', '0-9'));
+    await api.persistQueueNow();
+    assert.ok(saved.size);
+    api.cancelAllStmbJobs();
+    await api.persistQueueNow();
+    assert.equal(saved.size, 0);
+});
+
+test('a cached page stops transferred jobs even when the other owner already closed', async () => {
+    const localStorage = sharedLocalStorage();
+    const saved = new Map();
+    const api = jobsHarness(saved, { localStorage });
+    await api.restorePersistedQueue();
+    api.startQueuePersistence();
+    api.registerStmbJobExecutor('sidePrompt', (job, context) => new Promise(resolve => context.signal.addEventListener('abort', resolve)));
+    api.enqueueStmbJob(tracker('Assess', '0-9'));
+    await flush();
+    const signal = api.store().runningJobs[0].abortController.signal;
+    localStorage.pagehide({ persisted: true });
+    await flush();
+    localStorage.removeItem('STMemoryBooks_jobQueueOwner');
+    saved.clear();
+    localStorage.pageshow({ persisted: true });
+    await flush();
+    assert.ok(signal.aborted);
+    assert.equal(api.store().runningJobs.length, 0);
+});
+
+test('backgrounding saves immediately and foregrounding checks for transfer before the next heartbeat', async () => {
+    const localStorage = sharedLocalStorage();
+    const saved = new Map();
+    const api = jobsHarness(saved, { localStorage });
+    await api.restorePersistedQueue();
+    api.startQueuePersistence();
+    api.registerStmbJobExecutor('sidePrompt', (job, context) => new Promise(resolve => context.signal.addEventListener('abort', resolve)));
+    api.enqueueStmbJob(tracker('Assess', '0-9'));
+    await flush();
+    localStorage.visibilitychange(true);
+    await flush();
+    assert.ok(saved.has('STMemoryBooks_jobQueue'));
+    const signal = api.store().runningJobs[0].abortController.signal;
+    localStorage.setItem('STMemoryBooks_jobQueueOwner', JSON.stringify({ tabId: 'other', at: Date.now() }));
+    localStorage.visibilitychange(false);
+    await flush();
+    assert.equal(signal.aborted, true);
+});
+
+test('failed storage writes do not transfer jobs another tab cannot recover', async () => {
+    const localStorage = sharedLocalStorage();
+    const saved = new Map();
+    const api = jobsHarness(saved, { localStorage });
+    await api.restorePersistedQueue();
+    api.checkQueueOwnership();
+    api.registerStmbJobExecutor('sidePrompt', () => new Promise(() => {}));
+    api.enqueueStmbJob(tracker('Assess', '0-9'));
+    await api.persistQueueNow();
+    api.enqueueStmbJob(tracker('Plot', '0-9'));
+    saved.set = () => { throw 'simulated quota failure'; };
+    await api.persistQueueNow();
+    localStorage.setItem('STMemoryBooks_jobQueueOwner', JSON.stringify({ tabId: 'other', at: Date.now() }));
+    api.checkQueueOwnership();
+    const jobs = api.store().runningJobs;
+    assert.equal(jobs.find(job => job.title === 'Assess').cancelled, true);
+    assert.equal(jobs.find(job => job.title === 'Plot').cancelled, false);
 });

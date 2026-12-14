@@ -103,5 +103,5 @@ export function collectMemoryCatchupRanges(entries = [], { chatId = '', start = 
         seen.add(key);
         ranges.push({ start: from, end: to });
     }
-    return ranges.sort((a, b) => (a.start - b.start) || (a.end - b.end));
+    return ranges.sort((a, b) => (a.end - b.end) || (a.start - b.start));
 }
