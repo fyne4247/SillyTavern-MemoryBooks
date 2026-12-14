@@ -1320,10 +1320,25 @@ export function isStmbQueueRestoring() {
     return queueOwner || !owner || owner.at === firstOtherHeartbeat || Date.now() - Number(owner.at || 0) > QUEUE_OWNER_HEARTBEAT_MS * 2;
 }
 
-export function didStmbLaneComplete(chatKey, lorebookName, unifiedTitle) {
+/**
+ * Whether the last run of a lane finished (saved, or found already saved) after `since`.
+ * A lane can also empty without a run finishing, for example when its runs move to another tab;
+ * an older finished run in the history does not count then.
+ */
+export function didStmbLaneComplete(chatKey, lorebookName, unifiedTitle, since = 0) {
     const lane = getSidePromptLaneKey({ type: 'sidePrompt', payload: { lorebookName, unifiedTitle } });
     const last = jobStores.get(chatKey)?.recentHistory.find(job => getSidePromptLaneKey(job) === lane);
-    return last?.state === 'completed';
+    return ['completed', 'skipped'].includes(last?.state) && Number(last.finishedAt || 0) > Number(since || 0);
+}
+
+// Counts the times a chat's runs were canceled together (Stop, or auto-rollback of that chat).
+let allJobsCancelCount = 0;
+const chatJobsCancelCounts = new Map();
+
+/** Changes whenever all runs, or all runs of this chat, are canceled. */
+export function getStmbJobCancelCount(chatKey = null) {
+    const key = String(chatKey || getStmbChatKey()).trim();
+    return allJobsCancelCount + (chatJobsCancelCounts.get(key) || 0);
 }
 
 export function hasActiveStmbJobs(chatKey = null) {
@@ -1396,6 +1411,7 @@ export function cancelActiveStmbJob(chatKey = null, jobId = null) {
 }
 
 export function cancelAllStmbJobs(reason = 'stmb-stop') {
+    allJobsCancelCount++;
     let count = 0;
     for (const store of jobStores.values()) {
         const runningJobs = getRunningJobs(store);
@@ -1429,6 +1445,7 @@ export function cancelAllStmbJobs(reason = 'stmb-stop') {
 
 export function cancelStmbJobsForChat(chatKey = null, reason = 'stmb-chat-rollback') {
     const key = String(chatKey || getStmbChatKey()).trim();
+    chatJobsCancelCounts.set(key, (chatJobsCancelCounts.get(key) || 0) + 1);
     const store = jobStores.get(key);
     if (!store) return 0;
     const runningJobs = getRunningJobs(store);

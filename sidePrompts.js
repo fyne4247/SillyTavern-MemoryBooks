@@ -34,6 +34,7 @@ import {
     getStmbChatKey,
     hasActiveStmbSidePromptLane,
     didStmbLaneComplete,
+    getStmbJobCancelCount,
     isStmbQueueRestoring,
     registerStmbJobExecutor,
     subscribeToStmbJobs,
@@ -1449,10 +1450,13 @@ function scheduleIntervalReevaluation(delayMs = 0) {
     if (intervalReevaluationTimer) clearTimeout(intervalReevaluationTimer);
     const epoch = getStmbStopEpoch();
     const chatKey = getStmbChatKey();
+    // Runs canceled meanwhile (Stop, or a rollback of this chat) also drop the check.
+    const cancelCount = getStmbJobCancelCount(chatKey);
     intervalReevaluationDueAt = dueAt;
     intervalReevaluationTimer = setTimeout(() => {
         intervalReevaluationTimer = null;
         if (epoch !== getStmbStopEpoch() || chatKey !== getStmbChatKey()) return;
+        if (cancelCount !== getStmbJobCancelCount(chatKey)) return;
         evaluateTrackers().catch(error => console.warn(`${MODULE_NAME}: interval re-check failed`, error));
     }, Math.max(0, delayMs));
 }
@@ -1468,14 +1472,24 @@ function handleIntervalLaneJobsChanged() {
     const chatKey = getStmbChatKey();
     let recheck = false;
     for (const [key, lane] of drained) {
-        if (lane.chatKey === chatKey && didStmbLaneComplete(chatKey, lane.lorebookName, lane.unifiedTitle)) recheck = true;
+        // Check again only when a run of the lane finished while this check waited. A lane that
+        // emptied because its runs were canceled, or moved to another tab, has not moved its checkpoint.
+        if (lane.chatKey === chatKey
+            && lane.cancelCount === getStmbJobCancelCount(chatKey)
+            && didStmbLaneComplete(chatKey, lane.lorebookName, lane.unifiedTitle, lane.since)) recheck = true;
         else getIntervalLaneWaits().done(key);
     }
     if (recheck) scheduleIntervalReevaluation(0);
 }
 
 function waitForIntervalLane(chatKey, lorebookName, unifiedTitle) {
-    getIntervalLaneWaits().wait(getIntervalLaneWaitKey(chatKey, lorebookName, unifiedTitle), { chatKey, lorebookName, unifiedTitle });
+    getIntervalLaneWaits().wait(getIntervalLaneWaitKey(chatKey, lorebookName, unifiedTitle), {
+        chatKey,
+        lorebookName,
+        unifiedTitle,
+        since: Date.now(),
+        cancelCount: getStmbJobCancelCount(chatKey),
+    });
     stopIntervalLaneWatch ??= subscribeToStmbJobs(handleIntervalLaneJobsChanged);
 }
 
@@ -1489,6 +1503,8 @@ export async function evaluateTrackers() {
     }
     const parentTask = createStmbInFlightTask('SidePrompts:onInterval');
     const evalEpoch = parentTask.epoch;
+    const evalChatKey = getStmbChatKey();
+    const evalCancelCount = getStmbJobCancelCount(evalChatKey);
     try {
         throwIfStmbStopped(evalEpoch);
         const intervalRunItems = await resolveAutomaticRunItems('onInterval');
@@ -1583,6 +1599,8 @@ export async function evaluateTrackers() {
 
             if (areStmbJobsEnabled()) {
                 throwIfStmbStopped(evalEpoch);
+                // This chat's runs were canceled (for example by a rollback) while this run was built.
+                if (getStmbJobCancelCount(evalChatKey) !== evalCancelCount) return;
                 ensureSidePromptJobExecutorRegistered();
                 enqueueStmbJob(buildSidePromptJob({
                     tpl,

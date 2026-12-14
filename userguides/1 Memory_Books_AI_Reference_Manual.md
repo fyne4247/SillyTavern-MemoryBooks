@@ -2039,7 +2039,7 @@ A Side Prompt's **Automatic retries for a failed run** setting (0–5, default 0
 
 Without a name, the command covers every interval and after-memory Side Prompt the chat uses (its automatic set, or every enabled one). `/sideprompt-catchup "Name"` (quotes optional) covers one; a named Side Prompt with neither trigger must allow manual runs and needs `interval=N`. Side Prompts with runtime macros cannot be caught up. `interval=N` may be written before or after the other text.
 
-A Side Prompt that already has runs queued, running, or paused is skipped, and the interval trigger does not queue a Side Prompt that already has runs in the queue; it checks that Side Prompt again when its runs finish (after the 10-second debounce). Catch-up stops if another chat is opened while it prepares runs; runs already queued for the original chat stay queued. Catch-up needs the job queue. **How many previous memories to include** uses the most recent Memories, not those near each run.
+A Side Prompt that already has runs queued, running, or paused is skipped, and the interval trigger does not queue a Side Prompt that already has runs in the queue; it checks that Side Prompt again when its runs finish (after the 10-second debounce). Runs that were canceled (Stop, auto-rollback) or moved to another tab do not trigger that check, and a pending check is dropped when the chat's runs are canceled. Catch-up stops if another chat is opened while it prepares runs; runs already queued for the original chat stay queued. Catch-up needs the job queue. **How many previous memories to include** uses the most recent Memories, not those near each run.
 
 ### Grouped runs
 

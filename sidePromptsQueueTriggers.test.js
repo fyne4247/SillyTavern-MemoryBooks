@@ -49,6 +49,7 @@ function sidePromptsHarness({ chatLength = 40, interval = 10 } = {}) {
         getStmbStopEpoch: () => Number(!!state.stopped),
         isStmbQueueRestoring: () => !!state.restoring,
         didStmbLaneComplete: () => !state.cancelled,
+        getStmbJobCancelCount: () => state.cancelCount || 0,
         isStmbStopError: err => err.message === 'stop',
         areStmbJobsEnabled: () => true,
         getCurrentStmbChatRef: () => ({ chatId: state.chatKey }),
@@ -184,6 +185,37 @@ test('canceling the last run drops the interval wait', async () => {
     state.activeLanes.clear();
     notify();
     assert.equal(state.listeners.size + state.timers.length, 0);
+});
+
+test('a pending interval re-check is dropped when the runs of its chat are canceled before it runs', async () => {
+    const { api, state, notify, runTimers } = sidePromptsHarness({ chatLength: 30, interval: 10 });
+    state.activeLanes.add('A|Book|Assess');
+    await api.evaluateTrackers();
+    state.activeLanes.clear();
+    notify();
+    assert.equal(state.timers.length, 1);
+    // An auto-rollback of this chat cancels its runs before the check runs; the stop epoch is unchanged.
+    state.cancelCount = 1;
+    await runTimers();
+    assert.equal(state.queued.length, 0);
+});
+
+test('an interval wait drops its re-check when the runs of its chat were canceled while it waited', async () => {
+    const { api, state, notify } = sidePromptsHarness({ chatLength: 30, interval: 10 });
+    state.activeLanes.add('A|Book|Assess');
+    await api.evaluateTrackers();
+    state.cancelCount = 1;
+    state.activeLanes.clear();
+    notify();
+    assert.equal(state.listeners.size + state.timers.length, 0);
+    assert.equal(state.queued.length, 0);
+});
+
+test('an interval run built while the runs of its chat are canceled is not queued', async () => {
+    const { api, state } = sidePromptsHarness({ chatLength: 30, interval: 10 });
+    state.onPrepare = () => { state.cancelCount = 1; };
+    await api.evaluateTrackers();
+    assert.equal(state.queued.length, 0);
 });
 
 test('an interval waits for queue restoration before checking the tracker', async () => {

@@ -53,7 +53,7 @@ function jobsHarness(saved, { localStorage } = {}) {
             return { html: jobsRows.innerHTML, actions: jobsActions.innerHTML, summary: jobsSummary.textContent };
         };
         return { render, hasActiveStmbJobs, cancelAllStmbJobs, startQueuePersistence, enqueueStmbJob, registerStmbJobExecutor, restorePersistedQueue, persistQueueNow, store, click,
-            hasActiveStmbSidePromptLane, getJobGroupKey, cloneJobForView, getStmbChatKey, checkQueueOwnership,
+            hasActiveStmbSidePromptLane, didStmbLaneComplete, cancelStmbJobsForChat, getStmbJobCancelCount, getJobGroupKey, cloneJobForView, getStmbChatKey, checkQueueOwnership,
             setRestored: value => { queueRestored = value; } };
     })()`, deps);
 }
@@ -206,6 +206,76 @@ test('a tab that loses the saved queue to another tab stops the runs that tab re
     api.persistQueueNow();
     await flush();
     assert.equal(JSON.stringify(saved.get('STMemoryBooks_jobQueue')), savedBefore);
+});
+
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+test('a lane emptied because its runs moved to another tab does not count as a finished run', async () => {
+    const localStorage = sharedLocalStorage();
+    const api = jobsHarness(new Map(), { localStorage });
+    await api.restorePersistedQueue();
+    api.checkQueueOwnership();
+    api.registerStmbJobExecutor('sidePrompt', (job, context) => (job.detail === 'Messages 0-9'
+        ? Promise.resolve()
+        : new Promise(resolve => context.signal.addEventListener('abort', resolve))));
+    const chatKey = api.getStmbChatKey();
+    // An earlier run of the lane completed.
+    api.enqueueStmbJob(tracker('Assess', '0-9'));
+    await flush();
+    await flush();
+    assert.equal(api.store().recentHistory[0].state, 'completed');
+    api.enqueueStmbJob(tracker('Assess', '10-19'));
+    await flush();
+    await sleep(5);
+    // An interval check starts waiting on the busy lane.
+    const since = Date.now();
+    api.persistQueueNow();
+    await flush();
+    // Another tab takes the queue over; the running run moves there and empties the lane here.
+    localStorage.setItem('STMemoryBooks_jobQueueOwner', JSON.stringify({ tabId: 'other-tab', at: Date.now() }));
+    api.checkQueueOwnership();
+    await flush();
+    assert.equal(api.hasActiveStmbSidePromptLane(chatKey, 'Book', 'Assess'), false);
+    assert.equal(api.didStmbLaneComplete(chatKey, 'Book', 'Assess', since), false);
+});
+
+test('a run that finishes, or is found already saved, after a check began waiting counts as finished', async () => {
+    const api = jobsHarness(new Map());
+    await api.restorePersistedQueue();
+    let finish;
+    api.registerStmbJobExecutor('sidePrompt', (job, context) => new Promise(resolve => {
+        finish = () => {
+            if (job.detail === 'Messages 10-19') context.patch({ state: 'skipped' });
+            resolve();
+        };
+    }));
+    const chatKey = api.getStmbChatKey();
+    for (const range of ['0-9', '10-19']) {
+        api.enqueueStmbJob(tracker('Assess', range));
+        await flush();
+        await sleep(5);
+        const since = Date.now();
+        await sleep(5);
+        finish();
+        await flush();
+        assert.equal(api.didStmbLaneComplete(chatKey, 'Book', 'Assess', since), true, range);
+    }
+    assert.deepEqual(Array.from(api.store().recentHistory, job => job.state), ['skipped', 'completed']);
+});
+
+test('Stop and a rollback of one chat change the cancel count that interval checks compare', async () => {
+    const api = jobsHarness(new Map());
+    await api.restorePersistedQueue();
+    const chatKey = api.getStmbChatKey();
+    const before = api.getStmbJobCancelCount(chatKey);
+    const otherBefore = api.getStmbJobCancelCount('other-chat');
+    api.cancelStmbJobsForChat(chatKey, 'memory-auto-rollback');
+    const afterRollback = api.getStmbJobCancelCount(chatKey);
+    assert.notEqual(afterRollback, before);
+    assert.equal(api.getStmbJobCancelCount('other-chat'), otherBefore);
+    api.cancelAllStmbJobs();
+    assert.notEqual(api.getStmbJobCancelCount(chatKey), afterRollback);
+    assert.notEqual(api.getStmbJobCancelCount('other-chat'), otherBefore);
 });
 
 test('a write after another tab took the queue over is not made, and stops the moved runs', async () => {
