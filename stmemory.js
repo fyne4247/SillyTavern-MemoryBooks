@@ -7,6 +7,7 @@ import { getStreamingReply, oai_settings, ZAI_ENDPOINT } from '../../../openai.j
 import EventSourceStream from '../../../sse-stream.js';
 import { runRegexScript, getRegexScripts } from '../../../extensions/regex/engine.js';
 import { groups } from '../../../group-chats.js';
+import { autoCompactOutput, getStmbChatKey } from './stmbJobs.js';
 import { extension_settings, getContext } from '../../../extensions.js';
 import { translate } from '../../../i18n.js';
 import dirtyJson from 'dirty-json';
@@ -1192,6 +1193,7 @@ export function assertProviderDidNotTruncate(providerResponse, rawText) {
  */
 async function generateMemoryWithAI(promptString, profile, options = {}) {
     const signal = options?.signal || null;
+    const chatKey = options.chatKey || getStmbChatKey();
     const characterDataReady = await waitForCharacterData({ signal });
     if (!characterDataReady) {
         if (signal?.aborted) {
@@ -1275,7 +1277,16 @@ async function generateMemoryWithAI(promptString, profile, options = {}) {
         }
 
         return {
-            content: jsonResult.content || jsonResult.summary || jsonResult.memory_content || '',
+            content: await autoCompactOutput({
+                type: 'memory', chatKey,
+                original: jsonResult.content || jsonResult.summary || jsonResult.memory_content || '',
+                check: () => { if (signal?.aborted) throw new StmbCancelledError(); },
+                generate: async prompt => {
+                    const res = await sendRawCompletionRequest({ ...requestOptions, jsonSchema: null, prompt });
+                    assertProviderDidNotTruncate(res.full, res.text);
+                    return res.text;
+                },
+            }),
             title: jsonResult.title || 'Memory',
             keywords: jsonResult.keywords || [],
             profile: profile
@@ -1332,7 +1343,7 @@ export async function createMemory(compiledScene, profile, options = {}) {
             );
         }
         
-        const response = await generateMemoryWithAI(promptString, profile, { signal: options?.signal || null });
+        const response = await generateMemoryWithAI(promptString, profile, { signal: options?.signal || null, chatKey: options.chatKey });
         const processedMemory = processJsonResult(response, compiledScene);
 
         const memoryResult = {

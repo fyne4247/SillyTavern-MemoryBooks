@@ -227,3 +227,13 @@ test('one preparation failure leaves other trackers queued and retries only the 
     assert.equal(state.queued.length, 2);
     assert.equal(options.queuedIdentities.length, 2);
 });
+
+test('Stop during branch planning prevents enqueueing the pending report', async () => {
+    const { api, state } = sidePromptsHarness();
+    await api.runSidePromptCatchup('', { prepareBranches: async () => async () => {
+        state.stopped = true;
+        return {};
+    } });
+    assert.equal(state.stopped, true);
+    assert.equal(state.queued.length, 0);
+});

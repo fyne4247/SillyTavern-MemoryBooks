@@ -263,6 +263,7 @@ import {
   cancelStmbJobsForChat,
   enqueueStmbJob,
   getActiveStmbJobsSnapshot,
+  showAutoCompactSettings,
   getCurrentStmbChatRef,
   getStmbChatKey,
   hasActiveStmbJobs,
@@ -6466,6 +6467,7 @@ async function executeQueuedMemoryJob(job, jobContext) {
   jobContext.setState("generating", { detail: profileSettings.name ? translate("Profile", "STMemoryBooks_Profile") + ": " + profileSettings.name : "Memory" });
   const memoryResult = await jobContext.request(signal => createMemory(compiledScene, profileSettings, {
     tokenWarningThreshold: payload.tokenThreshold,
+    chatKey: job.chatKey,
     signal,
   }));
   jobContext.throwIfCancelled();
@@ -6837,6 +6839,8 @@ async function executeQueuedConsolidationJob(job, jobContext) {
   const analysis = await runSummaryAnalysisSequential(
     selectedEntries,
     {
+      chatKey: job.chatKey,
+      check: () => jobContext.throwIfCancelled(),
       presetKey: payload.presetKey,
       targetTier,
       maxItemsPerPass: payload.maxItemsPerPass,
@@ -6879,6 +6883,8 @@ async function executeQueuedConsolidationJob(job, jobContext) {
               return await runSummaryAnalysisSequential(
                 entries,
                 {
+                  chatKey: job.chatKey,
+                  check: () => jobContext.throwIfCancelled(),
                   presetKey: payload.presetKey,
                   targetTier,
                   maxItemsPerPass: payload.maxItemsPerPass,
@@ -8130,6 +8136,17 @@ function populateInlineButtons() {
             ),
             "STMemoryBooks",
           );
+        }
+      },
+    },
+    {
+      text: "⚙️ " + translate("Auto-Compact Settings", "STMemoryBooks_AutoSettings"),
+      id: "stmb-auto-compact-settings",
+      action: async () => {
+        try {
+          await showAutoCompactSettings(await listTemplates());
+        } catch (error) {
+          toastr.error(String(error.message), "STMemoryBooks");
         }
       },
     },

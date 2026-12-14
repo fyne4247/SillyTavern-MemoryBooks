@@ -21,6 +21,47 @@ function snapshotCurrent(entry) {
         entry.STMB_sidePromptRegeneration.writtenFingerprint === fingerprint(entry, { excludeSidePromptSnapshot: true });
 }
 
+// Older snapshots can contain a complete prior entry. Neither the prompt input
+// nor a rollback snapshot may reach past the verified shared range.
+function safePrior(entry, end) {
+    const snapshot = entry.STMB_sidePromptRegeneration;
+    const old = snapshot?.priorEntryState;
+    if (!old) return !snapshot?.priorContent;
+    const values = checkpoints(old).map(key => old[key]);
+    if (!values.length) values.push(old.STMB_tracker_lastMsgId ?? old.STMB_score_lastMsgId);
+    return values.every(value => Number.isInteger(value) && value >= 0 && value <= end);
+}
+
+async function inheritBook(original, plan, file, name, source, sharedEnd) {
+    if (!original?.entries) return;
+    const data = cloneLorebookForBranch(original, {
+        parentChatId: plan.ref.fileName, branchChatId: file,
+        copyNameBySource: new Map([[plan.source, name]]),
+    });
+    const reports = {};
+    for (const [id, entry] of Object.entries(data.entries)) {
+        // The incoming result is staged below with normal collision checks.
+        if (String(source.uid) === id && fingerprint(original.entries[id]) === fingerprint(source)) {
+            delete data.entries[id];
+            continue;
+        }
+        if ([entry.STMB_chatId, entry.STMB_sidePromptHistory?.chatId].some(chat => chat && chat !== file)) return;
+        if (isRollbackBaseMemory(entry)) {
+            const range = getRollbackEntryRange(entry);
+            if (!range) return;
+            if (range.end > sharedEnd) delete data.entries[id];
+        } else if (checkpoints(entry).length) {
+            const last = entry[checkpoints(entry)[0]];
+            if (!Number.isInteger(last) || last > sharedEnd || !safePrior(entry, sharedEnd)) delete data.entries[id];
+            else reports[id] = await digest(entry);
+        } else if (entry.stmbSummary || entry.stmbArc || entry.stmemorybooks || entry.STMB_chatId) {
+            // Unverifiable coverage: leave the existing binding intact.
+            return;
+        }
+    }
+    return { data, reports };
+}
+
 // Stage on a detached copy. Never overwrite an independent tracker or overlap a local memory.
 async function stageBranchEntry(book, source, plan, file, name, end) {
     const data = structuredClone(book);
@@ -109,7 +150,7 @@ export function createBranchCatchup(io) {
                 Object.entries(messages[shared]).every(([k, v]) => (v ?? null) === (other.messages[shared]?.[k] ?? null))) shared++;
             if (shared < (linked ? 1 : 2)) continue;
             const bound = binding(other.meta, manual);
-            targets.push({ file, shared, bound, sharedBook: (uses.get(bound) || 0) > 1 });
+            targets.push({ file, shared, sharedHash: bound ? await prefix(messages, shared - 1) : null, bound, sharedBook: (uses.get(bound) || 0) > 1 });
         }
         return async end => {
             const hash = await prefix(messages, end);
@@ -119,7 +160,7 @@ export function createBranchCatchup(io) {
         };
     }
 
-    async function copy(plan, { file, bound, sharedBook }, source) {
+    async function copy(plan, { file, bound, sharedBook, shared, sharedHash }, source) {
         const { ref, manual, end, hash } = plan;
         if (sharedBook && bound !== plan.source) return;
         const generated = await bookName(ref, file);
@@ -127,7 +168,9 @@ export function createBranchCatchup(io) {
         if (name === plan.source) return;
         await io.lane(name, async () => {
             const fresh = await read(ref, file);
-            if (!fresh || binding(fresh.meta, manual) !== bound || await prefix(fresh.messages, end) !== hash) return;
+            if (!fresh || await prefix(fresh.messages, end) !== hash) return;
+            const actual = binding(fresh.meta, manual);
+            if (actual !== bound && (actual !== generated || name !== generated)) return;
             if (fresh.meta.STMemoryBooks?.narratorMode?.enabled) return;
             const exists = io.names().includes(name);
             if (!exists && name !== generated) return;
@@ -137,6 +180,7 @@ export function createBranchCatchup(io) {
             const disk = await io.post('/api/worldinfo/get', { name });
             if (fingerprint(disk) !== fingerprint(book)) throw new Error('STMB branches: book changed');
             const state = book[marker];
+            if (actual !== bound && (!state || state.inherited !== (bound || ''))) return;
             if (state && (state.owner !== owner(ref, file) || state.manual !== manual ||
                 await prefix(fresh.messages, state.end) !== state.hash)) return;
             if (exists) {
@@ -144,10 +188,18 @@ export function createBranchCatchup(io) {
                 if (ids.some(id => id !== file)) return;
                 if (!state && (name === generated || !ids.length)) return;
             }
-            const staged = await stageBranchEntry(book, source, plan, file, name, end);
+            let seed = { data: book, reports: {} };
+            let coverage = { end, hash };
+            if (!exists && bound === plan.source) {
+                if (!sharedHash || await prefix(fresh.messages, shared - 1) !== sharedHash) return;
+                seed = await inheritBook(await io.load(bound), plan, file, name, source, shared - 1);
+                if (!seed) return;
+                coverage = { end: shared - 1, hash: sharedHash };
+            }
+            const staged = await stageBranchEntry(seed.data, source, plan, file, name, end);
             if (!staged) return;
             const { data, entry } = staged;
-            const mark = data[marker] ||= { owner: owner(ref, file), manual, end, hash, inherited: bound || '', reports: {} };
+            const mark = data[marker] ||= { owner: owner(ref, file), manual, ...coverage, inherited: bound || '', reports: seed.reports };
             if (end > mark.end) Object.assign(mark, { end, hash });
             if (!isRollbackBaseMemory(source)) {
                 mark.reports[entry.uid] = await digest(entry);
@@ -159,6 +211,8 @@ export function createBranchCatchup(io) {
 
     async function distribute(plan, sourceName, source) {
         if (!plan?.hash || !source || !sourceName) return;
+        if (!isRollbackBaseMemory(source) && (!safePrior(source, plan.end) ||
+            (Object.hasOwn(plan, 'priorEnd') && (!Number.isInteger(plan.priorEnd) || plan.priorEnd > plan.end)))) return;
         source = structuredClone(source);
         for (const target of plan.targets) {
             try {

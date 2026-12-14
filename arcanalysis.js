@@ -19,6 +19,7 @@ import {
   normalizeLorebookEntrySettings,
   upsertLorebookEntriesBatch,
 } from "./addlore.js";
+import { autoCompactOutput, getStmbChatKey } from "./stmbJobs.js";
 import { extension_settings } from "../../../extensions.js";
 import { reloadEditor } from '../../../world-info.js';
 import { translate } from '../../../i18n.js';
@@ -698,6 +699,7 @@ export async function runSummaryAnalysisSequential(
   options = {},
   profileOrConnection = null,
 ) {
+  const chatKey = options.chatKey || getStmbChatKey();
   const parentTask = createStmbInFlightTask("ArcAnalysis:sequential");
   const runEpoch = parentTask.epoch;
   try {
@@ -1051,17 +1053,24 @@ export async function runSummaryAnalysisSequential(
       }
       if (memberIds.length === 0) continue;
 
+      const summary = await autoCompactOutput({
+        original: aobj.summary, type: getSummaryTypeKey(targetTier), chatKey,
+        check: () => { parentTask.throwIfStopped(); options.check?.(); },
+        generate: async prompt => (await sendRawCompletionRequest({
+          ...conn, extra, prompt, signal: parentTask.signal, temperature: conn.temperature ?? 0.2,
+        })).text,
+      });
       acceptedSummaries.push({
         order: pass * 10 + i, // stable ordering when multiple arcs in a pass
         title: aobj.title,
-        summary: aobj.summary,
+        summary,
         keywords: Array.isArray(aobj.keywords) ? aobj.keywords : [],
         memberIds: Array.from(new Set(memberIds.map(String))),
         memberIdsClear,
       });
 
       memberIds.forEach((id) => consumedIdSet.add(String(id)));
-      previousSummary = aobj.summary;
+      previousSummary = summary;
     }
 
     if (acceptedSummaries.length > 0) {

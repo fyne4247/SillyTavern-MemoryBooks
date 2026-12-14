@@ -35,7 +35,7 @@ import {
     resolveEffectiveConnectionFromProfile,
     withGoBackButton,
 } from './utils.js';
-import { getCurrentStmbChatRef, getStmbChatKey, withStmbWriteLane } from './stmbJobs.js';
+import { autoCompactOutput, getCurrentStmbChatRef, getStmbChatKey, withStmbWriteLane } from './stmbJobs.js';
 import {
     DEFAULT_COMPACTION_PROMPT_TEMPLATE,
     DEFAULT_TOPICAL_CLIP_PROMPT_TEMPLATE,
@@ -1764,7 +1764,7 @@ function buildTopicalClipPrompt({ mode, topic, keywords, sourceEntries, sourceMe
     );
 }
 
-async function requestTopicalClipDraft(prompt, profileIndex, hasMessageSource = false) {
+async function requestTopicalClipDraft(prompt, profileIndex, hasMessageSource = false, chatKey = null) {
     if (hasMessageSource) {
         try {
             const settings = extension_settings?.STMemoryBooks?.moduleSettings;
@@ -1785,7 +1785,7 @@ async function requestTopicalClipDraft(prompt, profileIndex, hasMessageSource = 
     } else if (oai_settings?.openai_max_tokens) {
         extra.max_tokens = oai_settings.openai_max_tokens;
     }
-    const { text } = await requestCompletion({
+    const request = {
         api: connection.api,
         model: connection.model || '',
         temperature: connection.temperature ?? 0.3,
@@ -1797,12 +1797,18 @@ async function requestTopicalClipDraft(prompt, profileIndex, hasMessageSource = 
         extra,
         useChatCompletionService: !!connection.useChatCompletionService,
         chatCompletionPreset: connection.chatCompletionPreset || '',
-    });
+    };
+    const { text } = await requestCompletion(request);
     const draft = String(text || '').trim();
     if (!draft) {
         throw new Error(tr('STMemoryBooks_TopicalClip_EmptyDraft', 'Generated draft is empty.'));
     }
-    return draft;
+    if (!chatKey) return draft;
+    return autoCompactOutput({
+        original: draft, type: 'topic', chatKey,
+        check: () => { if (getStmbChatKey() !== chatKey) throw new Error('STMemoryBooks: Chat changed'); },
+        generate: async prompt => (await requestCompletion({ ...request, prompt })).text,
+    });
 }
 
 async function showTopicalClipPromptEditorPopup() {
@@ -2655,7 +2661,7 @@ export async function showTopicalClipPopup(options = {}) {
             const selectedFormat = getClipFormat(mode === 'update' ? getClipFormatKind(target) : 'topical');
             const profileIndex = getCompactionProfileIndexFromSelect(popup, 'stmb-topical-clip-profile-select');
             setCompactionProfileIndex(profileIndex);
-            const draft = await requestTopicalClipDraft(prompt, profileIndex, !!sourceMessages);
+            const draft = await requestTopicalClipDraft(prompt, profileIndex, !!sourceMessages, getStmbChatKey());
             if (requestedRevision !== draftRevision || (messageMode.value === 'selection'
                 && !validateChatSelection(selectedMessages, chat, getStmbChatKey(getCurrentStmbChatRef())))) return;
             extension_settings.STMemoryBooks.moduleSettings.topicalClipEntrySettings = selectedEntrySettings;
@@ -2924,7 +2930,7 @@ export async function showCombineClipsPopup(options = {}) {
             })) return;
             const profileIndex = getCompactionProfileIndexFromSelect(popup, 'stmb-combine-profile');
             setCompactionProfileIndex(profileIndex);
-            const draft = await requestTopicalClipDraft(prompt, profileIndex);
+            const draft = await requestTopicalClipDraft(prompt, profileIndex, false, getStmbChatKey());
             if (requestedRevision !== revision || lorebookSelect.value !== name) return;
             const body = normalizeTopicalClipDraftBody(draft, headline);
             if (!body) throw new Error(tr('STMemoryBooks_TopicalClip_EmptyDraft', 'Generated draft is empty.'));

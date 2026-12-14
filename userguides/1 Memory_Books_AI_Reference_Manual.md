@@ -2060,9 +2060,14 @@ A Side Prompt that already has runs queued, running, or paused is skipped, and t
 
 Each Side Prompt and each group of other jobs sharing a title appear as one collapsible card with run counts by status and the run in progress, or the next queued run. **Show runs** lists each run; **Cancel waiting** cancels the group's queued and paused runs and leaves a running one alone. Runs that need attention (Needs Review, failed, blocked, or the run that paused a lane) keep their own card so their buttons stay visible.
 
-### Queue settings and automatic compaction
+### Auto-Compact Settings
 
-**Queue settings** in the Jobs drawer controls global defaults. **Compaction** on a Side Prompt card overrides those defaults for that template across chats. Clear the Default checkbox to customize it. Automatic compaction is off initially. Enabling it permits one extra model request per oversized queued Side Prompt response using that run's connection. The extra request can incur provider charges.
+Open **Magic Wand → Memory Books → Settings → Auto-Compact Settings**, next to **Compaction**. Use Compaction to shorten an existing entry manually.
+
+- **All side prompts** sets the shared limits. Each prompt displays its effective values. Change any checkbox or limit to customize just that prompt across chats. **Use shared settings** restores inheritance. Cancel discards all unsaved changes.
+- Existing rules marked **Queued runs only** keep their previous scope until edited. Editing a rule applies it to individual, batch and direct side-prompt runs. Memory Assistance uses a separate structured output and is excluded.
+- Scene memories, each summary tier from Arc through Epic, and Topical Clips (including combined drafts) have independent switches. They start off. Only generated text is compacted, before review. Titles, keywords and links stay intact.
+- Each oversized output can make one additional request on the same connection, which can incur provider charges. The timeout at the bottom applies to queued requests.
 
 The extension measures the returned text before preview and save. A zero word setting reads the instruction "Absolute ceiling for the entire report: 1500 words." with your number substituted. Without that instruction, zero disables the word check. Token estimates use four characters per token, as in manual compaction. Zero disables that check. Either exceeded limit triggers compaction. Other trackers can continue within the configured concurrency limit.
 

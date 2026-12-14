@@ -5,6 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { readFileSync } from 'node:fs';
+import * as compaction from './queueCompaction.js';
 import * as lanePolicy from './sidePromptLanePolicy.js';
 import * as retryPolicy from './stmbJobRetryPolicy.js';
 import * as queuePolicy from './stmbJobQueuePolicy.js';
@@ -14,7 +15,7 @@ function jobsHarness(saved, { localStorage } = {}) {
     const source = readFileSync(new URL('./stmbJobs.js', import.meta.url), 'utf8')
         .replace(/^import[\s\S]*?;\r?\n/gm, '').replace(/^export /gm, '');
     const deps = {
-        ...lanePolicy, ...retryPolicy, ...queuePolicy,
+        ...compaction, ...lanePolicy, ...retryPolicy, ...queuePolicy,
         POPUP_RESULT: { CUSTOM1: 1001 }, structuredClone, console, setTimeout, clearTimeout, AbortController, DOMException,
         escapeHtml: String, tr: (_, fallback, args) => fallback.replace('{{count}}', args?.count),
         translate: fallback => fallback,
@@ -52,7 +53,7 @@ function jobsHarness(saved, { localStorage } = {}) {
             jobsUiInitialized = false;
             return { html: jobsRows.innerHTML, actions: jobsActions.innerHTML, summary: jobsSummary.textContent };
         };
-        return { render, hasActiveStmbJobs, cancelAllStmbJobs, startQueuePersistence, enqueueStmbJob, registerStmbJobExecutor, restorePersistedQueue, persistQueueNow, store, click,
+        return { autoCompactOutput, getStmbModuleSettings, render, hasActiveStmbJobs, cancelAllStmbJobs, startQueuePersistence, enqueueStmbJob, registerStmbJobExecutor, restorePersistedQueue, persistQueueNow, store, click,
             hasActiveStmbSidePromptLane, getJobGroupKey, cloneJobForView, getStmbChatKey, checkQueueOwnership,
             setRestored: value => { queueRestored = value; } };
     })()`, deps);
@@ -374,4 +375,31 @@ test('returning to a visible tab stops an overdue request without waiting for su
     await flush();
     assert.ok(signal.aborted);
     assert.equal(api.store().recentHistory[0].state, 'failed');
+});
+
+test('auto-compaction lives outside Jobs and archives each independent output before requesting a shorter draft', async () => {
+    const saved = new Map();
+    const api = jobsHarness(saved);
+    const settings = api.getStmbModuleSettings();
+    const ui = api.render();
+    assert.doesNotMatch(ui.actions + ui.html, /queue-settings|track-settings/);
+    settings.queueDefaults = { enabled: true, words: 2 };
+    settings.queueOverrides = { 'type:arc': { enabled: true, words: 2 } };
+    let calls = 0;
+    const args = {
+        original: 'one two three', chatKey: 'A', check() {},
+        generate: async () => {
+            calls++;
+            assert.ok([...saved.values()].includes('one two three'));
+            return 'one two';
+        },
+    };
+    assert.equal(await api.autoCompactOutput({ ...args, type: 'memory' }), args.original);
+    assert.equal(await api.autoCompactOutput({ ...args, type: 'arc' }), 'one two');
+    const tpl = { key: 'tracker', name: 'Tracker' };
+    assert.equal(await api.autoCompactOutput({ ...args, tpl, additionalRun: true }), args.original);
+    settings.queueDefaults.allRuns = true;
+    assert.equal(await api.autoCompactOutput({ ...args, tpl, additionalRun: true }), 'one two');
+    assert.equal(calls, 2);
+    assert.equal(saved.size, 2);
 });

@@ -14,6 +14,14 @@ export function measureReport(text) {
     return { words, tokens: Math.ceil(source.length / 4) };
 }
 
+export function outputLimits(type, settings) {
+    const rule = settings.queueOverrides?.['type:' + type];
+    if (!rule?.enabled) return null;
+    const words = Number(rule.words) || 0;
+    const tokens = Number(rule.tokens) || 0;
+    return words || tokens ? { words, tokens } : null;
+}
+
 export function reportLimits(tpl, settings) {
     const rule = settings.queueOverrides?.['tpl:' + tpl.key] || settings.queueDefaults;
     if (!rule?.enabled) return null;

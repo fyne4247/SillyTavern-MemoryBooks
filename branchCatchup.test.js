@@ -126,3 +126,40 @@ test('do not overwrite stale books, redirect a changed binding or advance a manu
     assert.equal(f.meta.D.STMemoryBooks.highestMemoryProcessed, 4);
     await assert.rejects(plan(39), /chat changed/);
 });
+
+test('splitting an inherited book retains earlier shared memories and excludes future events', async () => {
+    const f = fixture();
+    f.meta.C.world_info = f.meta.A.world_info = 'source';
+    f.meta.A.STMemoryBooks = { highestMemoryProcessed: 19 };
+    f.books.source = { entries: {
+        0: { ...memory(0, 19), uid: 0 }, 1: { ...memory(200, 219), uid: 1 }, 9: memory(20, 39),
+    } };
+    const plan = await f.api.prepare(false);
+    await f.api.distribute(await plan(39), 'source', memory(20, 39));
+    const book = await f.open('A');
+    assert.deepEqual(Object.values(book.entries).map(e => [e.STMB_chatId, e.STMB_end]), [['A', 19], ['A', 39]]);
+    assert.equal(f.meta.A.STMemoryBooks.highestMemoryProcessed, 39);
+    assert.equal(f.books.source.entries[0].STMB_chatId, 'C');
+    assert.deepEqual(f.warnings, []);
+});
+
+test('opening a destination between queued chunks keeps the verified new binding eligible', async () => {
+    const f = fixture();
+    const plan = await f.api.prepare(false);
+    const jobs = [await plan(19), await plan(39)];
+    await f.api.distribute(jobs[0], 'source', memory(0, 19));
+    await f.open('A');
+    await f.api.distribute(jobs[1], 'source', memory(20, 39));
+    assert.equal(Object.keys((await f.open('A')).entries).length, 2);
+});
+
+test('an early run cannot share later prior content or a later rollback snapshot', async () => {
+    const f = fixture();
+    const plan = await f.api.prepare(false);
+    const job = await plan(19);
+    await f.api.distribute({ ...job, priorEnd: 199 }, 'source', report(19));
+    await f.api.distribute(job, 'source', { ...report(19), STMB_sidePromptRegeneration: {
+        chatId: 'C', priorEntryState: report(199),
+    } });
+    assert.deepEqual(f.books, {});
+});
