@@ -239,6 +239,31 @@ test('a lane emptied because its runs moved to another tab does not count as a f
     assert.equal(api.didStmbLaneComplete(chatKey, 'Book', 'Assess', since), false);
 });
 
+test('a run that wakes after another tab took the queue over stops before saving, without waiting for the heartbeat', async () => {
+    const localStorage = sharedLocalStorage();
+    const api = jobsHarness(new Map(), { localStorage });
+    await api.restorePersistedQueue();
+    api.checkQueueOwnership();
+    let wake;
+    let saves = 0;
+    api.registerStmbJobExecutor('sidePrompt', async (job, context) => {
+        // The tab was frozen mid-request; the response lands after another tab took over.
+        await new Promise(resolve => { wake = resolve; });
+        context.throwIfCancelled();
+        saves++;
+    });
+    api.enqueueStmbJob(tracker('Assess', '0-9'));
+    await flush();
+    api.persistQueueNow();
+    await flush();
+    localStorage.setItem('STMemoryBooks_jobQueueOwner', JSON.stringify({ tabId: 'other-tab', at: Date.now() }));
+    // No heartbeat and no queue save run before the executor checks.
+    wake();
+    await flush();
+    assert.equal(saves, 0);
+    assert.equal(api.store().runningJobs.length + api.store().recentHistory.length, 0);
+});
+
 test('a run that finishes, or is found already saved, after a check began waiting counts as finished', async () => {
     const api = jobsHarness(new Map());
     await api.restorePersistedQueue();
