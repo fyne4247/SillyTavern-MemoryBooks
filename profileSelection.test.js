@@ -164,6 +164,17 @@ test('Side Prompts inherit the chat profile while retaining explicit template co
     assert.equal(api.resolveSidePromptConnection().model, 'global');
 });
 
+test('Side Prompt connections name the profile they came from, so a resumed run can take its key', () => {
+    const { settings, state, deps } = connectionHarness();
+    deps.resolveEffectiveConnectionFromProfile = profile => ({ ...(profile.effectiveConnection || profile.connection) });
+    const api = loadModule('./sidePrompts.js', 'resolveSidePromptConnection', deps);
+    assert.equal(api.resolveSidePromptConnection().profileKey, 'chat');
+    assert.equal(api.resolveSidePromptConnection(null, { overrideProfileIndex: 0 }).profileKey, 'current');
+    assert.equal(api.resolveSidePromptConnection(settings.profiles[3]).profileKey, 'consolidation');
+    state.markers = {};
+    assert.equal(api.resolveSidePromptConnection().profileKey, 'global');
+});
+
 test('main selector remembers only user changes and can clear its preference without changing the global default', async () => {
     const { settings, state, deps } = connectionHarness();
     const source = readFileSync(new URL('./index.js', import.meta.url), 'utf8');

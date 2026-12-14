@@ -38,6 +38,7 @@ import {
     countPersistedJobs,
     groupJobRows,
     isReadablePersistedQueue,
+    listPersistedJobIds,
     summarizeJobGroup,
 } from './stmbJobQueuePolicy.js';
 
@@ -99,6 +100,9 @@ let queueOwner = false;
 let queueRestored = false;
 let queueOwnerTimer = null;
 let queuePersistTimer = null;
+// Jobs this tab last wrote to the saved queue. A tab that takes the queue over resumes these, so
+// this tab stops them when it loses ownership.
+let lastPersistedJobIds = new Set();
 // Grouped job cards the user has opened.
 const expandedJobGroups = new Set();
 
@@ -576,6 +580,14 @@ function schedulePersistQueue() {
     }, QUEUE_PERSIST_DELAY_MS);
 }
 
+/** Whether another tab has taken the saved queue over, by the owner record it wrote. */
+function queueTakenByAnotherTab() {
+    const storage = getQueueOwnerStorage();
+    if (!storage) return false;
+    const owner = readQueueOwner(storage);
+    return Boolean(owner?.tabId && owner.tabId !== queueTabId);
+}
+
 function persistQueueNow() {
     const storage = getQueueStorage();
     if (!storage || !queueOwner || !queueRestored) return;
@@ -583,12 +595,18 @@ function persistQueueNow() {
         clearTimeout(queuePersistTimer);
         queuePersistTimer = null;
     }
+    // A tab that slept past its heartbeat must not write over the queue another tab now runs.
+    if (queueTakenByAnotherTab()) {
+        handleQueueOwnershipLost();
+        return;
+    }
     const saved = buildPersistedQueue([...jobStores.entries()].map(([chatKey, store]) => [chatKey, {
         running: getRunningJobs(store),
         queue: store.queue,
         heldLanes: getHeldLanes(store),
         recentHistory: store.recentHistory,
     }]));
+    lastPersistedJobIds = new Set(listPersistedJobIds(saved));
     const write = countPersistedJobs(saved) > 0
         ? storage.setItem(QUEUE_STORAGE_KEY, saved)
         : storage.removeItem(QUEUE_STORAGE_KEY);
@@ -679,6 +697,11 @@ async function restorePersistedQueue() {
             while (segments.length > 0 && segments[segments.length - 1].jobs.length === 0) segments.pop();
             if (segments.length > 0) getHeldLanes(store).set(lane, segments);
         }
+        // An automatic retry still waiting out its delay lost its timer with the old page.
+        const now = Date.now();
+        for (const job of store.queue) {
+            if (job.restoredAt > 0 && Number(job.notBefore || 0) > now) wakeAfterRetryDelay(chatKey, store, job);
+        }
         touchStore(store);
         runNextJob(chatKey).catch(error => console.warn(`${MODULE_NAME}: queue runner failed`, error));
     }
@@ -698,9 +721,84 @@ function checkQueueOwnership() {
             .catch(error => console.warn(`${MODULE_NAME}: restoring the job queue failed`, error))
             .finally(() => schedulePersistQueue());
     } else if (!owned && queueOwner) {
-        // Another tab took over the saved queue; stop writing to it.
-        queueOwner = false;
+        handleQueueOwnershipLost();
     }
+}
+
+/**
+ * Another tab took over the saved queue and resumes the jobs this tab last saved. Stop writing to
+ * the saved queue, and stop those jobs here so the two tabs do not both run and save them.
+ */
+function handleQueueOwnershipLost() {
+    queueOwner = false;
+    if (queuePersistTimer) {
+        clearTimeout(queuePersistTimer);
+        queuePersistTimer = null;
+    }
+    const moved = fenceTransferredJobs(lastPersistedJobIds);
+    lastPersistedJobIds = new Set();
+    if (moved > 0 && typeof toastr !== 'undefined') {
+        toastr.warning(
+            tr('STMemoryBooks_Jobs_MovedToOtherTab', '{{count}} Memory Books side prompt job(s) moved to another open tab, which runs them now.', { count: moved }),
+            'STMemoryBooks',
+        );
+    }
+}
+
+/**
+ * Takes the given jobs out of this tab: running ones are aborted and do not save, waiting ones
+ * leave the queue and their paused lanes. They are not kept in this tab's history, since the tab
+ * that took them over shows and runs them. Returns the number of jobs stopped.
+ */
+function fenceTransferredJobs(ids) {
+    if (!ids || ids.size === 0) return 0;
+    let moved = 0;
+    for (const [chatKey, store] of jobStores.entries()) {
+        let changed = 0;
+        for (const job of getRunningJobs(store)) {
+            if (!ids.has(job.id)) continue;
+            job.transferredAway = true;
+            job.cancelled = true;
+            try {
+                job.abortController.abort('stmb-queue-transferred');
+            } catch {}
+            const approval = pendingApprovals.get(job.id);
+            if (approval) {
+                pendingApprovals.delete(job.id);
+                approval.resolve({ decision: 'cancel' });
+            }
+            changed++;
+        }
+        const keep = store.queue.filter(job => !ids.has(job.id));
+        changed += store.queue.length - keep.length;
+        store.queue = keep;
+        for (const [lane, segments] of [...getHeldLanes(store).entries()]) {
+            for (const segment of segments) {
+                const left = segment.jobs.filter(job => !ids.has(job.id));
+                changed += segment.jobs.length - left.length;
+                segment.jobs = left;
+            }
+            while (segments.length > 0 && segments[segments.length - 1].jobs.length === 0) segments.pop();
+            if (segments.length === 0) getHeldLanes(store).delete(lane);
+        }
+        // A saved blocker went with its paused runs; keep it only while it still pauses runs here.
+        const blockers = new Set(getAllHeldSegments(store).map(segment => segment.blockerId));
+        store.recentHistory = store.recentHistory.filter(job => !ids.has(job.id)
+            || blockers.has(job.id)
+            || !LANE_HOLD_STATES.has(String(job.state || '')));
+        if (changed > 0) {
+            moved += changed;
+            touchStore(store);
+        }
+    }
+    if (moved > 0) {
+        // Runs left here may have been waiting on the moved runs' lanes, in this chat or another.
+        for (const [chatKey, store] of jobStores.entries()) {
+            if (store.queue.length === 0) continue;
+            runNextJob(chatKey).catch(error => console.warn(`${MODULE_NAME}: queue runner failed`, error));
+        }
+    }
+    return moved;
 }
 
 function handleBeforeUnload(event) {
@@ -734,6 +832,12 @@ function notifyJobListeners() {
 }
 
 function finishJob(store, job, state, patch = {}) {
+    if (job.transferredAway) {
+        // Another tab resumed this run from the saved queue; it finishes there.
+        store.runningJobs = getRunningJobs(store).filter(item => item.id !== job.id);
+        touchStore(store);
+        return;
+    }
     job.state = state;
     job.finishedAt = Date.now();
     job.updatedAt = job.finishedAt;
@@ -755,15 +859,20 @@ function queueAutoRetry(store, job) {
     retryJob.notBefore = input.notBefore;
     job.autoRetried = true;
     store.queue.splice(laneFrontIndex(store.queue, retryJob), 0, retryJob);
-    const delay = Math.max(0, retryJob.notBefore - Date.now());
+    wakeAfterRetryDelay(job.chatKey, store, retryJob);
+    return true;
+}
+
+/** Starts the queue again once a queued run's automatic retry delay is over. */
+function wakeAfterRetryDelay(chatKey, store, retryJob) {
+    const delay = Math.max(0, Number(retryJob.notBefore || 0) - Date.now());
     setTimeout(() => {
-        runNextJob(job.chatKey).catch(error => console.warn(`${MODULE_NAME}: queue runner failed`, error));
+        runNextJob(chatKey).catch(error => console.warn(`${MODULE_NAME}: queue runner failed`, error));
         // If the retry cannot start yet in its own chat, other chats waiting on the lane may go on.
         // Not when jobs were turned off or the retry was canceled during the delay.
         if (!areStmbJobsEnabled() || !store.queue.includes(retryJob)) return;
-        wakeStoresWaitingOnLane(job.chatKey, getSidePromptLaneKey(retryJob));
+        wakeStoresWaitingOnLane(chatKey, getSidePromptLaneKey(retryJob));
     }, delay + 50);
-    return true;
 }
 
 function trimRecentHistory(store) {

@@ -10,7 +10,7 @@ import * as retryPolicy from './stmbJobRetryPolicy.js';
 import * as queuePolicy from './stmbJobQueuePolicy.js';
 
 /** A jobs module with an in-memory localforage, owning the saved queue like the only open tab. */
-function jobsHarness(saved) {
+function jobsHarness(saved, { localStorage } = {}) {
     const source = readFileSync(new URL('./stmbJobs.js', import.meta.url), 'utf8')
         .replace(/^import[\s\S]*?;\r?\n/gm, '').replace(/^export /gm, '');
     const deps = {
@@ -23,6 +23,7 @@ function jobsHarness(saved) {
         isProgressChatLoaded: () => true,
         document: { getElementById: () => ({}) },
         getContext: () => ({ characterId: 0, chatId: 'A', characters: [{ avatar: 'A.png', chat: 'A', name: 'A' }] }),
+        localStorage,
         localforage: {
             async getItem(key) { return saved.get(key) ?? null; },
             async setItem(key, value) { saved.set(key, structuredClone(value)); },
@@ -35,7 +36,7 @@ function jobsHarness(saved) {
         const store = () => jobStores.get(getStmbChatKey());
         const click = dataset => handlePanelClick({ target: { closest: () => ({ dataset }) } });
         return { enqueueStmbJob, registerStmbJobExecutor, restorePersistedQueue, persistQueueNow, store, click,
-            hasActiveStmbSidePromptLane, getJobGroupKey, cloneJobForView, getStmbChatKey,
+            hasActiveStmbSidePromptLane, getJobGroupKey, cloneJobForView, getStmbChatKey, checkQueueOwnership,
             setRestored: value => { queueRestored = value; } };
     })()`, deps);
 }
@@ -135,4 +136,93 @@ test('a lane paused twice comes back with both pauses in order, and new runs que
     api.enqueueStmbJob(tracker('Assess', '50-59'));
     assert.deepEqual(Array.from(segments[1].jobs, job => job.detail), ['h1', 'Messages 50-59']);
     assert.ok(segments[1].jobs[1].queueSequence > 40);
+});
+
+/** A localStorage shared by two tabs. */
+function sharedLocalStorage() {
+    const items = new Map();
+    return {
+        getItem: key => (items.has(key) ? items.get(key) : null),
+        setItem: (key, value) => { items.set(key, String(value)); },
+        removeItem: key => { items.delete(key); },
+    };
+}
+
+test('a tab that loses the saved queue to another tab stops the runs that tab resumes, and their saves', async () => {
+    const saved = new Map();
+    const localStorage = sharedLocalStorage();
+    const api = jobsHarness(saved, { localStorage });
+    await api.restorePersistedQueue();
+    api.checkQueueOwnership();
+    const signals = [];
+    let saves = 0;
+    api.registerStmbJobExecutor('sidePrompt', async (job, context) => {
+        signals.push(context.signal);
+        await new Promise(resolve => context.signal.addEventListener('abort', resolve));
+        // An executor checks before it saves; a run moved to another tab must not save here.
+        context.throwIfCancelled();
+        saves++;
+    });
+    for (const range of ['0-9', '10-19']) api.enqueueStmbJob(tracker('Assess', range));
+    api.enqueueStmbJob(tracker('Plot', '0-9'));
+    await flush();
+    api.persistQueueNow();
+    await flush();
+    const savedBefore = JSON.stringify(saved.get('STMemoryBooks_jobQueue'));
+
+    // The tab slept past its heartbeat and another tab claimed the saved queue and resumed it.
+    localStorage.setItem('STMemoryBooks_jobQueueOwner', JSON.stringify({ tabId: 'other-tab', at: Date.now() }));
+    // A run queued after the last save is this tab's own; the other tab does not have it.
+    api.enqueueStmbJob(tracker('Assess', '20-29'));
+    api.checkQueueOwnership();
+    await flush();
+
+    assert.ok(signals.length >= 2 && signals.slice(0, 2).every(signal => signal.aborted));
+    assert.equal(saves, 0);
+    // The moved runs are gone from this tab, with no lane pause or history left behind them.
+    const store = api.store();
+    assert.deepEqual(Array.from(store.queue, job => job.detail).concat(Array.from(store.runningJobs, job => job.detail)),
+        ['Messages 20-29']);
+    assert.equal(store.heldLanes.size, 0);
+    assert.equal(store.recentHistory.length, 0);
+    // And this tab no longer writes the saved queue.
+    api.persistQueueNow();
+    await flush();
+    assert.equal(JSON.stringify(saved.get('STMemoryBooks_jobQueue')), savedBefore);
+});
+
+test('a write after another tab took the queue over is not made, and stops the moved runs', async () => {
+    const saved = new Map();
+    const localStorage = sharedLocalStorage();
+    const api = jobsHarness(saved, { localStorage });
+    await api.restorePersistedQueue();
+    api.checkQueueOwnership();
+    api.registerStmbJobExecutor('sidePrompt', (job, context) => new Promise(resolve => context.signal.addEventListener('abort', resolve)));
+    api.enqueueStmbJob(tracker('Assess', '0-9'));
+    api.enqueueStmbJob(tracker('Assess', '10-19'));
+    api.persistQueueNow();
+    await flush();
+    const savedBefore = JSON.stringify(saved.get('STMemoryBooks_jobQueue'));
+    localStorage.setItem('STMemoryBooks_jobQueueOwner', JSON.stringify({ tabId: 'other-tab', at: Date.now() }));
+    api.persistQueueNow();
+    await flush();
+    assert.equal(JSON.stringify(saved.get('STMemoryBooks_jobQueue')), savedBefore);
+    assert.equal(api.store().queue.length + api.store().runningJobs.length, 0);
+});
+
+test('an automatic retry restored during its delay starts once the delay is over', async () => {
+    const chatKey = jobsHarness(new Map()).getStmbChatKey();
+    const saved = new Map([['STMemoryBooks_jobQueue', { version: 1, savedAt: 1, stores: { [chatKey]: {
+        jobs: [{ id: 'retry', chatKey, type: 'sidePrompt', title: 'Assess', detail: 'Messages 0-9',
+            notBefore: Date.now() + 150, payload: { lorebookName: 'Book', unifiedTitle: 'Assess', autoRetryAttempt: 1 } }],
+        heldLanes: [],
+    } } }]]);
+    const api = jobsHarness(saved);
+    const started = [];
+    api.registerStmbJobExecutor('sidePrompt', job => { started.push(job.id); return new Promise(() => {}); });
+    await api.restorePersistedQueue();
+    await flush();
+    assert.deepEqual(started, []);
+    await new Promise(resolve => setTimeout(resolve, 300));
+    assert.deepEqual(started, ['retry']);
 });

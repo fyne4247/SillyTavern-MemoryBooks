@@ -6,8 +6,10 @@ import assert from 'node:assert/strict';
 import {
     buildPersistedQueue,
     countPersistedJobs,
+    findStrippedConnectionKey,
     groupJobRows,
     isReadablePersistedQueue,
+    listPersistedJobIds,
     serializeJobForStorage,
     summarizeJobGroup,
 } from './stmbJobQueuePolicy.js';
@@ -105,4 +107,32 @@ test('a group shows the run in flight, else the earliest queued run', () => {
     assert.deepEqual({ ...summary.counts }, { running: 1, queued: 2, held: 0, completed: 1, failed: 0, canceled: 0, other: 0 });
     summary = summarizeJobGroup([job('queued', 30), job('queued', 20), job('completed', 0)]);
     assert.equal(summary.current.range.sceneStart, 20);
+});
+
+test('a stored connection gets its key only from the profile it names, on the same provider and endpoint', () => {
+    const profiles = [
+        { profileKey: 'a', connection: { api: 'openai', endpoint: 'https://x', apiKey: 'key-a' } },
+        { profileKey: 'b', connection: { api: 'openai', endpoint: 'https://x', apiKey: 'key-b' } },
+    ];
+    const conn = { api: 'openai', endpoint: 'https://x', apiKey: null, apiKeyStripped: true, profileKey: 'b' };
+    assert.deepEqual({ ...findStrippedConnectionKey(conn, profiles) }, { apiKey: 'key-b', reason: '' });
+    assert.equal(findStrippedConnectionKey({ ...conn, profileKey: 'gone' }, profiles).reason, 'missing');
+    assert.equal(findStrippedConnectionKey({ ...conn, profileKey: '' }, profiles).reason, 'missing');
+    const moved = [{ profileKey: 'b', connection: { api: 'claude', endpoint: '', apiKey: 'key-b' } }];
+    assert.deepEqual({ ...findStrippedConnectionKey(conn, moved) }, { apiKey: '', reason: 'changed' });
+    // The profile key is not a secret and is kept when the API key is stripped.
+    const stored = serializeJobForStorage(sideJob('k', { payload: { conn: { api: 'openai', apiKey: 'sk', profileKey: 'b' } } }));
+    assert.equal(stored.payload.conn.profileKey, 'b');
+    assert.equal(stored.payload.conn.apiKey, null);
+});
+
+test('the ids of a stored queue include its paused runs and their blockers', () => {
+    const saved = buildPersistedQueue([['chat', {
+        running: [sideJob('r', { state: 'generating' })],
+        queue: [sideJob('q')],
+        heldLanes: new Map([['Book\u0000Assess', [{ blockerId: 'x', jobs: [sideJob('h', { state: 'held' })] }]]]),
+        recentHistory: [sideJob('x', { state: 'failed' })],
+    }]]);
+    assert.deepEqual(listPersistedJobIds(saved).sort(), ['h', 'q', 'r', 'x']);
+    assert.deepEqual(listPersistedJobIds(null), []);
 });

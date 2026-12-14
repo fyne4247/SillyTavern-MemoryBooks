@@ -36,6 +36,29 @@ export function stripConnectionSecret(conn) {
     return { ...conn, apiKey: null, apiKeyStripped: true };
 }
 
+/**
+ * The API key for a stored connection, taken only from the Memory Books profile it came from
+ * (conn.profileKey). That profile must still use the stored provider and endpoint, so a key is
+ * never sent somewhere it was not saved for.
+ * @param {object} conn stored connection, without its key
+ * @param {object[]} profiles saved Memory Books profiles
+ * @param {(api: string) => string} normalizeApi
+ * @returns {{ apiKey: string, reason: ''|'missing'|'changed' }}
+ */
+export function findStrippedConnectionKey(conn, profiles = [], normalizeApi = api => String(api || '')) {
+    const profileKey = String(conn?.profileKey || '').trim();
+    const profile = profileKey
+        ? (Array.isArray(profiles) ? profiles : []).find(item => String(item?.profileKey || '').trim() === profileKey)
+        : null;
+    const saved = profile?.connection;
+    if (!saved?.apiKey) return { apiKey: '', reason: 'missing' };
+    if (normalizeApi(saved.api) !== normalizeApi(conn.api)
+        || String(saved.endpoint || '') !== String(conn.endpoint || '')) {
+        return { apiKey: '', reason: 'changed' };
+    }
+    return { apiKey: String(saved.apiKey), reason: '' };
+}
+
 function sanitizePayload(type, payload) {
     const copy = clonePlain(payload || {});
     if (type === 'sidePrompt' && copy.conn) copy.conn = stripConnectionSecret(copy.conn);
@@ -133,6 +156,20 @@ export function countPersistedJobs(value) {
     return Object.values(value.stores).reduce((sum, store) => (
         sum + (store.jobs?.length || 0) + (store.heldLanes || []).reduce((n, lane) => n + (lane.jobs?.length || 0), 0)
     ), 0);
+}
+
+/** Ids of every job in a stored queue, the blockers of its paused lanes included. */
+export function listPersistedJobIds(value) {
+    if (!isReadablePersistedQueue(value)) return [];
+    const ids = [];
+    for (const store of Object.values(value.stores)) {
+        for (const job of store.jobs || []) if (job?.id) ids.push(job.id);
+        for (const lane of store.heldLanes || []) {
+            if (lane?.blocker?.id) ids.push(lane.blocker.id);
+            for (const job of lane?.jobs || []) if (job?.id) ids.push(job.id);
+        }
+    }
+    return ids;
 }
 
 /**

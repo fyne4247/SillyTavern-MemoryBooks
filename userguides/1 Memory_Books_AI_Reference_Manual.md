@@ -2035,7 +2035,7 @@ A Side Prompt's **Automatic retries for a failed run** setting (0–5, default 0
 
 Without a name, the command covers every interval and after-memory Side Prompt the chat uses (its automatic set, or every enabled one). `/sideprompt-catchup "Name"` (quotes optional) covers one; a named Side Prompt with neither trigger must allow manual runs and needs `interval=N`. Side Prompts with runtime macros cannot be caught up. `interval=N` may be written before or after the other text.
 
-A Side Prompt that already has runs queued, running, or paused is skipped, and the interval trigger does not queue a Side Prompt that already has runs in the queue. Catch-up needs the job queue. **How many previous memories to include** uses the most recent Memories, not those near each run.
+A Side Prompt that already has runs queued, running, or paused is skipped, and the interval trigger does not queue a Side Prompt that already has runs in the queue; it checks that Side Prompt again when its runs finish (after the 10-second debounce). Catch-up stops if another chat is opened while it prepares runs; runs already queued for the original chat stay queued. Catch-up needs the job queue. **How many previous memories to include** uses the most recent Memories, not those near each run.
 
 ### Grouped runs
 
@@ -2045,7 +2045,7 @@ Two or more runs of the same Side Prompt (or other jobs with the same title) sho
 
 While any job is queued or running, closing or reloading the tab asks for confirmation.
 
-Queued, paused, and running Side Prompt jobs are saved to the browser's IndexedDB and resumed when the page is opened again. Memory, consolidation, Memory Assistance, and regeneration jobs are not saved, and neither is an in-progress Side Prompt batch (after-Memory Side Prompts run together). A run that was in progress is rerun unless its entry shows it saved before the page closed. API keys are not stored; a resumed run takes the key from the matching saved Memory Books profile. Only one tab owns the saved queue; a second tab open at the same time neither saves nor resumes it.
+Queued, paused, and running Side Prompt jobs are saved to the browser's IndexedDB and resumed when the page is opened again. Memory, consolidation, Memory Assistance, and regeneration jobs are not saved, and neither is an in-progress Side Prompt batch (after-Memory Side Prompts run together). A run that was in progress is rerun unless its entry shows it saved before the page closed. API keys are not stored; a resumed run takes the key from the Memory Books profile it was queued with (saved by its profile key). If that profile was deleted, lost its key, or now uses another provider or endpoint, the run stops as blocked instead of using another profile's key. An automatic retry that was waiting out its delay starts once the delay is over. Only one tab owns the saved queue; a second tab open at the same time neither saves nor resumes it. If the owning tab sleeps long enough for another tab to take the saved queue over, the first tab stops the runs it had saved (they do not save there) and leaves them to the other tab.
 
 New runs of a paused Side Prompt wait behind the paused runs. **Dismiss completed** keeps the run that paused a lane until it is retried, skipped, or its paused runs are canceled. Stop and chat rollback cancel paused runs along with the rest of the queue.
 

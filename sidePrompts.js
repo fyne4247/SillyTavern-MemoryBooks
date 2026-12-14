@@ -32,9 +32,12 @@ import {
     getStmbChatKey,
     hasActiveStmbSidePromptLane,
     registerStmbJobExecutor,
+    subscribeToStmbJobs,
     withStmbWriteLane,
 } from './stmbJobs.js';
+import { createIntervalLaneWaits } from './sidePromptLanePolicy.js';
 import { buildSidePromptCatchupChunks, collectMemoryCatchupRanges, parseSidePromptCatchupArgs } from './sidePromptCatchupPolicy.js';
+import { findStrippedConnectionKey } from './stmbJobQueuePolicy.js';
 import { filterAutomaticSidePromptSetItems, resolveAutomaticSidePromptSet } from './sidePromptSetDefaults.js';
 import {
     buildSidePromptRegenerationSnapshot,
@@ -396,8 +399,11 @@ export function resolveSidePromptConnection(profile = null, options = {}) {
             const extra = rawConn && typeof rawConn.extra === 'object' && rawConn.extra ? rawConn.extra : undefined;
             const useChatCompletionService = !!profile.useChatCompletionService && api !== 'full-manual';
             const chatCompletionPreset = useChatCompletionService ? String(profile.chatCompletionPreset || '').trim() : '';
+            // profileKey names the Memory Books profile (no secret), so a run resumed after a reload
+            // can take the API key from that same profile.
+            const profileKey = String(profile.profileKey || '').trim() || null;
             console.debug(`${MODULE_NAME}: resolveSidePromptConnection using provided profile api=${api} model=${model} temp=${temperature}`);
-            return { api, model, temperature, endpoint, apiKey, connectionProfileId, reverseProxy, extra, useChatCompletionService, chatCompletionPreset };
+            return { api, model, temperature, endpoint, apiKey, connectionProfileId, reverseProxy, extra, useChatCompletionService, chatCompletionPreset, profileKey };
         }
 
         const settings = extension_settings?.STMemoryBooks;
@@ -432,8 +438,9 @@ export function resolveSidePromptConnection(profile = null, options = {}) {
                 const extra = conn && typeof conn.extra === 'object' && conn.extra ? conn.extra : undefined;
                 const useChatCompletionService = !!over?.useChatCompletionService && api !== 'full-manual';
                 const chatCompletionPreset = useChatCompletionService ? String(over?.chatCompletionPreset || '').trim() : '';
+                const profileKey = String(over?.profileKey || '').trim() || null;
                 console.debug(`${MODULE_NAME}: resolveSidePromptConnection using template override profile index=${idxOverride} api=${api} model=${model} temp=${temperature}`);
-                return { api, model, temperature, endpoint, apiKey, connectionProfileId, reverseProxy, extra, useChatCompletionService, chatCompletionPreset };
+                return { api, model, temperature, endpoint, apiKey, connectionProfileId, reverseProxy, extra, useChatCompletionService, chatCompletionPreset, profileKey };
             }
         }
 
@@ -476,8 +483,9 @@ export function resolveSidePromptConnection(profile = null, options = {}) {
             const extra = conn && typeof conn.extra === 'object' && conn.extra ? conn.extra : undefined;
             const useChatCompletionService = !!def?.useChatCompletionService && api !== 'full-manual';
             const chatCompletionPreset = useChatCompletionService ? String(def?.chatCompletionPreset || '').trim() : '';
+            const profileKey = String(def?.profileKey || '').trim() || null;
             console.debug(`${MODULE_NAME}: resolveSidePromptConnection using default profile api=${api} model=${model} temp=${temperature}`);
-            return { api, model, temperature, endpoint, apiKey, connectionProfileId, reverseProxy, extra, useChatCompletionService, chatCompletionPreset };
+            return { api, model, temperature, endpoint, apiKey, connectionProfileId, reverseProxy, extra, useChatCompletionService, chatCompletionPreset, profileKey };
         }
     } catch (err) {
         // Ultimate fallback: UI
@@ -996,25 +1004,30 @@ function buildSidePromptBatchJob({ items, compiledScene, trigger = 'onAfterMemor
 
 /**
  * A job saved to browser storage has its API key removed. Puts back the key of the saved
- * Memory Books profile that the connection came from.
+ * Memory Books profile the connection came from, found by that profile's key. Another profile's
+ * key is never used: if that profile is gone, has no key, or now points at another provider or
+ * endpoint, the run stops for review instead.
  */
 function restoreConnectionSecret(conn) {
     if (!conn?.apiKeyStripped) return conn;
     const profiles = extension_settings?.STMemoryBooks?.profiles || [];
-    const candidates = profiles
-        .map(profile => profile?.connection)
-        .filter(candidate => candidate?.apiKey
-            && normalizeCompletionSource(candidate.api || 'openai') === conn.api
-            && String(candidate.endpoint || '') === String(conn.endpoint || ''));
-    const match = candidates.find(candidate => String(candidate.model || '') === String(conn.model || '')) || candidates[0];
-    if (!match) {
-        throw new Error(tr(
-            'STMemoryBooks_Jobs_ResumedKeyMissing',
-            'This side prompt run was resumed after a reload, but the API key of its connection profile is no longer saved. Run the side prompt again to use the current profile.',
-        ));
+    const result = findStrippedConnectionKey(conn, profiles, source => normalizeCompletionSource(source || 'openai'));
+    if (!result.apiKey) {
+        const error = new Error(result.reason === 'changed'
+            ? tr(
+                'STMemoryBooks_Jobs_ResumedProfileChanged',
+                'This side prompt run was resumed after a reload, but its connection profile now uses a different provider or endpoint. Run the side prompt again to use the current profile.',
+            )
+            : tr(
+                'STMemoryBooks_Jobs_ResumedKeyMissing',
+                'This side prompt run was resumed after a reload, but the API key of its connection profile is no longer saved. Run the side prompt again to use the current profile.',
+            ));
+        // Not retried automatically: the same profile lookup would fail again.
+        error.name = 'StmbJobNeedsReview';
+        throw error;
     }
     const { apiKeyStripped: _stripped, ...rest } = conn;
-    return { ...rest, apiKey: match.apiKey };
+    return { ...rest, apiKey: result.apiKey };
 }
 
 /**
@@ -1116,6 +1129,8 @@ async function executeQueuedSidePromptJob(job, context) {
     context.throwIfCancelled();
     context.setState('saving', { detail: lorebookName });
     await withStmbWriteLane({ type: 'lorebook', name: lorebookName }, async () => {
+        // A run canceled (or moved to another tab) while it waited for the lorebook does not save.
+        context.throwIfCancelled();
         const fresh = await loadWorldInfo(lorebookName);
         if (!fresh?.entries) {
             throw new Error(`Lorebook "${lorebookName}" could not be loaded.`);
@@ -1286,6 +1301,7 @@ async function executeQueuedSidePromptBatchJob(job, context) {
         context.throwIfCancelled();
         context.setState('saving', { detail: lorebookName });
         await withStmbWriteLane({ type: 'lorebook', name: lorebookName }, async () => {
+            context.throwIfCancelled();
             const fresh = await loadWorldInfo(lorebookName);
             if (!fresh?.entries) {
                 throw new Error(`Lorebook "${lorebookName}" could not be loaded.`);
@@ -1376,6 +1392,59 @@ async function resolveAutomaticRunItems(trigger) {
     }));
 }
 
+// Internal debounce of interval side prompts, to prevent disk thrash (not user-configurable).
+const INTERVAL_DEBOUNCE_MS = 10_000;
+
+// Interval side prompts skipped while an earlier run of theirs was queued or running. The check
+// normally runs only when a message arrives, so it is run again when that lane drains.
+let intervalLaneWaitList = null;
+let stopIntervalLaneWatch = null;
+let intervalReevaluationTimer = null;
+let intervalReevaluationDueAt = 0;
+
+function getIntervalLaneWaits() {
+    intervalLaneWaitList ??= createIntervalLaneWaits();
+    return intervalLaneWaitList;
+}
+
+function getIntervalLaneWaitKey(chatKey, lorebookName, unifiedTitle) {
+    return `${chatKey}\u0000${lorebookName}\u0000${unifiedTitle}`;
+}
+
+/** Runs evaluateTrackers after delayMs, or sooner if a check is already set for earlier. */
+function scheduleIntervalReevaluation(delayMs = 0) {
+    const dueAt = Date.now() + Math.max(0, delayMs);
+    if (intervalReevaluationTimer && intervalReevaluationDueAt <= dueAt) return;
+    if (intervalReevaluationTimer) clearTimeout(intervalReevaluationTimer);
+    intervalReevaluationDueAt = dueAt;
+    intervalReevaluationTimer = setTimeout(() => {
+        intervalReevaluationTimer = null;
+        evaluateTrackers().catch(error => console.warn(`${MODULE_NAME}: interval re-check failed`, error));
+    }, Math.max(0, delayMs));
+}
+
+function handleIntervalLaneJobsChanged() {
+    const drained = getIntervalLaneWaits().takeDrained(lane => hasActiveStmbSidePromptLane(lane.chatKey, lane.lorebookName, lane.unifiedTitle));
+    if (getIntervalLaneWaits().size === 0 && stopIntervalLaneWatch) {
+        stopIntervalLaneWatch();
+        stopIntervalLaneWatch = null;
+    }
+    if (drained.length === 0) return;
+    // Only the open chat is checked; a chat that is not open is checked at its next message.
+    const chatKey = getStmbChatKey();
+    let recheck = false;
+    for (const [key, lane] of drained) {
+        if (lane.chatKey === chatKey) recheck = true;
+        else getIntervalLaneWaits().done(key);
+    }
+    if (recheck) scheduleIntervalReevaluation(0);
+}
+
+function waitForIntervalLane(chatKey, lorebookName, unifiedTitle) {
+    getIntervalLaneWaits().wait(getIntervalLaneWaitKey(chatKey, lorebookName, unifiedTitle), { chatKey, lorebookName, unifiedTitle });
+    stopIntervalLaneWatch ??= subscribeToStmbJobs(handleIntervalLaneJobsChanged);
+}
+
 /**
  * Evaluate tracker prompts and fire if thresholds are met
  */
@@ -1405,9 +1474,12 @@ export async function evaluateTrackers() {
             }
 
             // A queued run of this side prompt (for example from a catch-up) will move its checkpoint;
-            // queueing another now would cover the same messages again.
-            if (areStmbJobsEnabled()
-                && hasActiveStmbSidePromptLane(getStmbChatKey(), lore.name, getUnifiedSidePromptTitle(tpl, runtimeMacros))) {
+            // queueing another now would cover the same messages again. Check again once it drains.
+            const chatKey = getStmbChatKey();
+            const unifiedTitle = getUnifiedSidePromptTitle(tpl, runtimeMacros);
+            const laneWaitKey = getIntervalLaneWaitKey(chatKey, lore.name, unifiedTitle);
+            if (areStmbJobsEnabled() && hasActiveStmbSidePromptLane(chatKey, lore.name, unifiedTitle)) {
+                waitForIntervalLane(chatKey, lore.name, unifiedTitle);
                 continue;
             }
 
@@ -1425,10 +1497,16 @@ export async function evaluateTrackers() {
             const now = Date.now();
 
             // Internal debounce to prevent disk thrash (not user-configurable)
-            const debounceMs = 10_000; // 10 seconds
+            const debounceMs = INTERVAL_DEBOUNCE_MS;
             if (lastRunAt && now - lastRunAt < debounceMs) {
+                // A check run because the lane drained lands here right after that lane's last save,
+                // with no message to start another; check again once the debounce is over.
+                if (getIntervalLaneWaits().isResuming(laneWaitKey)) {
+                    scheduleIntervalReevaluation(debounceMs - (now - lastRunAt) + 50);
+                }
                 continue;
             }
+            getIntervalLaneWaits().done(laneWaitKey);
 
             // Count visible messages since last checkpoint
             const visibleSince = countVisibleMessagesSince(lastMsgId, currentLast);
@@ -2166,6 +2244,19 @@ async function resolveCatchupRunItems() {
 export async function runSidePromptCatchup(rawArgs = '', options = {}) {
     const parentTask = createStmbInFlightTask('SidePrompts:catchup');
     const runEpoch = parentTask.epoch;
+    // Catch-up reads the open chat while it prepares runs. If the user opens another chat meanwhile,
+    // it stops, so that chat's messages are never queued into this chat's Memory Book.
+    const originChatRef = getCurrentStmbChatRef();
+    const originChatKey = getStmbChatKey(originChatRef);
+    let chatChanged = false;
+    const stillOriginChat = () => {
+        if (!chatChanged && getStmbChatKey() !== originChatKey) chatChanged = true;
+        return !chatChanged;
+    };
+    const chatChangedMessage = () => tr(
+        'STMemoryBooks_SidePromptCatchup_ChatChanged',
+        'Side prompt catch-up stopped because another chat was opened. Run it again in the chat to catch up.',
+    );
     try {
         if (!areStmbJobsEnabled()) {
             toastr.error(tr(
@@ -2204,6 +2295,10 @@ export async function runSidePromptCatchup(rawArgs = '', options = {}) {
 
         // What to catch up: the chat's interval and after-memory side prompts, or the one named.
         let runItems = await resolveCatchupRunItems();
+        if (!stillOriginChat()) {
+            toastr.warning(chatChangedMessage(), 'STMemoryBooks');
+            return '';
+        }
         let fallbackKinds = null;
         if (parsed.name) {
             const wanted = parsed.name.toLowerCase();
@@ -2215,6 +2310,10 @@ export async function runSidePromptCatchup(rawArgs = '', options = {}) {
                 runItems = matches;
             } else {
                 const tpl = await findTemplateByName(parsed.name);
+                if (!stillOriginChat()) {
+                    toastr.warning(chatChangedMessage(), 'STMemoryBooks');
+                    return '';
+                }
                 if (!tpl) {
                     toastr.error(translate('SidePrompt template not found. Check name.', 'STMemoryBooks_Toast_SidePromptNotFound'), 'STMemoryBooks');
                     return '';
@@ -2251,7 +2350,7 @@ export async function runSidePromptCatchup(rawArgs = '', options = {}) {
 
         ensureSidePromptJobExecutorRegistered();
         const defaultOverrides = resolveSidePromptConnection(null);
-        const chatKey = getStmbChatKey();
+        const chatKey = originChatKey;
         let memoryLore = null;
         let queuedTotal = 0;
         const queuedLines = [];
@@ -2259,6 +2358,7 @@ export async function runSidePromptCatchup(rawArgs = '', options = {}) {
 
         for (const runItem of runItems) {
             throwIfStmbStopped(runEpoch);
+            if (!stillOriginChat()) break;
             const tpl = runItem.tpl;
             const runtimeMacros = runItem.runtimeMacros || {};
             const displayName = runItem.name || tpl.name;
@@ -2284,6 +2384,8 @@ export async function runSidePromptCatchup(rawArgs = '', options = {}) {
                 skippedLines.push(tr('STMemoryBooks_SidePromptCatchup_SkipNoLorebook', '{{name}}: no lorebook', { name: displayName }));
                 continue;
             }
+            // The lorebook was looked up for the chat open now; it must still be the original one.
+            if (!stillOriginChat()) break;
             if (hasActiveStmbSidePromptLane(chatKey, lore.name, getUnifiedSidePromptTitle(tpl, runtimeMacros))) {
                 skippedLines.push(tr('STMemoryBooks_SidePromptCatchup_SkipQueued', '{{name}}: already has runs in the queue', { name: displayName }));
                 continue;
@@ -2320,10 +2422,10 @@ export async function runSidePromptCatchup(rawArgs = '', options = {}) {
                         skippedLines.push(tr('STMemoryBooks_SidePromptCatchup_SkipNoMemories', '{{name}}: no memory lorebook to read memory ranges from', { name: displayName }));
                         continue;
                     }
+                    if (!stillOriginChat()) break;
                 }
-                const chatRef = getCurrentStmbChatRef();
                 chunks = collectMemoryCatchupRanges(Object.values(memoryLore.data?.entries || {}), {
-                    chatId: String(chatRef?.chatId || chatRef?.fileName || ''),
+                    chatId: String(originChatRef?.chatId || originChatRef?.fileName || ''),
                     start,
                     end,
                 }).filter(range => range.end < chat.length);
@@ -2341,6 +2443,7 @@ export async function runSidePromptCatchup(rawArgs = '', options = {}) {
             let queued = 0;
             for (const chunk of chunks) {
                 throwIfStmbStopped(runEpoch);
+                if (!stillOriginChat()) break;
                 let compiled;
                 let prepared;
                 try {
@@ -2362,6 +2465,8 @@ export async function runSidePromptCatchup(rawArgs = '', options = {}) {
                     }));
                     break;
                 }
+                // Compiling and preparing read the open chat; drop this run if another chat was opened meanwhile.
+                if (!stillOriginChat()) break;
                 const queuedJob = enqueueStmbJob(buildSidePromptJob({
                     tpl,
                     lore,
@@ -2370,6 +2475,8 @@ export async function runSidePromptCatchup(rawArgs = '', options = {}) {
                     runtimeMacros,
                     trigger: 'catchup',
                     setMeta: runItem.set ? { setKey: runItem.set.key, setName: runItem.set.name, itemId: runItem.item?.id || '' } : null,
+                    chatRef: originChatRef,
+                    chatKey: originChatKey,
                 }));
                 if (!queuedJob) break;
                 queued++;
@@ -2380,6 +2487,13 @@ export async function runSidePromptCatchup(rawArgs = '', options = {}) {
                     ? tr('STMemoryBooks_SidePromptCatchup_QueuedLineRemainder', '{{name}}: {{count}} run(s); {{left}} message(s) left for its next interval', { name: displayName, count: queued, left: remainder })
                     : tr('STMemoryBooks_SidePromptCatchup_QueuedLine', '{{name}}: {{count}} run(s)', { name: displayName, count: queued }));
             }
+            if (chatChanged) break;
+        }
+        if (chatChanged) {
+            // Runs queued before the switch were built from the original chat and stay queued.
+            const lines = [chatChangedMessage(), ...queuedLines];
+            toastr.warning(lines.map(line => escapeHtml(String(line))).join('<br>'), 'STMemoryBooks', { escapeHtml: false });
+            return String(queuedTotal);
         }
 
         const heading = queuedTotal > 0

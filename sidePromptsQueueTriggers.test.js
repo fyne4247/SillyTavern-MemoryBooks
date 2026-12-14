@@ -1,0 +1,160 @@
+// Copyright (C) 2024–2026 Aiko Hanasaki
+// SPDX-License-Identifier: AGPL-3.0-only
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import vm from 'node:vm';
+import { readFileSync } from 'node:fs';
+import * as catchupPolicy from './sidePromptCatchupPolicy.js';
+import { createIntervalLaneWaits } from './sidePromptLanePolicy.js';
+import { findStrippedConnectionKey } from './stmbJobQueuePolicy.js';
+
+/**
+ * sidePrompts.js with its imports stubbed and the steps that read lorebooks or call the model
+ * replaced, to follow how catch-up and the interval trigger queue runs.
+ */
+function sidePromptsHarness({ chatLength = 40, interval = 10 } = {}) {
+    const state = {
+        chatKey: 'A',
+        activeLanes: new Set(),
+        lastRunAt: null,
+        lastMsgId: -1,
+        queued: [],
+        listeners: new Set(),
+        timers: [],
+        onCompile: null,
+        profiles: [],
+    };
+    const tpl = { key: 'assess', name: 'Assess', triggers: { onInterval: { visibleMessages: interval } } };
+    const runItem = { tpl, runtimeMacros: {}, name: 'Assess', catchupTrigger: 'onInterval' };
+    const source = readFileSync(new URL('./sidePrompts.js', import.meta.url), 'utf8')
+        .replace(/^import[\s\S]*?;\r?\n/gm, '').replace(/^export /gm, '');
+    const deps = {
+        ...catchupPolicy, createIntervalLaneWaits, findStrippedConnectionKey, structuredClone,
+        console: { log() {}, debug() {}, warn() {}, error() {} },
+        chat: Array.from({ length: chatLength }, (_, i) => ({ mes: `m${i}` })),
+        extension_settings: { STMemoryBooks: { get profiles() { return state.profiles; }, moduleSettings: {} } },
+        toastr: { error() {}, info() {}, success() {}, warning() {} },
+        tr: (key, fallback) => fallback,
+        translate: fallback => fallback,
+        escapeHtml: value => String(value),
+        normalizeCompletionSource: value => String(value || ''),
+        setTimeout: (fn, ms) => { const timer = { fn, ms }; state.timers.push(timer); return timer; },
+        clearTimeout: timer => { state.timers = state.timers.filter(item => item !== timer); },
+        createStmbInFlightTask: () => ({ epoch: 1, finish() {} }),
+        throwIfStmbStopped() {},
+        isStmbStopError: () => false,
+        areStmbJobsEnabled: () => true,
+        getCurrentStmbChatRef: () => ({ chatId: state.chatKey }),
+        getStmbChatKey: ref => String(ref?.chatId || state.chatKey),
+        hasActiveStmbSidePromptLane: (chatKey, lorebookName, title) => state.activeLanes.has(`${chatKey}|${lorebookName}|${title}`),
+        subscribeToStmbJobs: listener => { state.listeners.add(listener); return () => state.listeners.delete(listener); },
+        enqueueStmbJob: job => { state.queued.push(job); return job; },
+        resolveSidePromptHistory: () => ({
+            latest: state.lastRunAt ? { [`STMB_sp_${tpl.key}_lastRunAt`]: new Date(state.lastRunAt).toISOString() } : null,
+        }),
+    };
+    const api = vm.runInNewContext(`(function () { ${source}
+        resolveCatchupRunItems = async () => [runItem];
+        resolveAutomaticRunItems = async () => [runItem];
+        ensureSidePromptJobExecutorRegistered = () => {};
+        resolveSidePromptConnection = () => ({ api: 'openai' });
+        resolveSidePromptLorebook = async () => ({ name: 'Book', data: { entries: {} } });
+        getUnifiedSidePromptTitle = tpl => tpl.name;
+        getSidePromptHistory = () => ({});
+        getSidePromptLastMessageId = () => state.lastMsgId;
+        countVisibleMessagesSince = (from, to) => to - from;
+        compileRange = async (start, end) => {
+            await null;
+            state.onCompile?.(start, end);
+            return { metadata: { sceneStart: start, sceneEnd: end }, readFromChat: getStmbChatKey() };
+        };
+        prepareSidePromptRun = async () => ({ finalPrompt: 'p', conn: {}, unifiedTitle: 'Assess' });
+        buildSidePromptJob = ({ compiledScene, chatRef = null, chatKey = null }) => ({
+            type: 'sidePrompt',
+            chatKey: chatKey || getStmbChatKey(chatRef || getCurrentStmbChatRef()),
+            range: compiledScene.metadata,
+            readFromChat: compiledScene.readFromChat,
+        });
+        return { runSidePromptCatchup, evaluateTrackers, restoreConnectionSecret };
+    })()`, Object.assign(deps, { state, runItem }));
+    const notify = () => { for (const listener of [...state.listeners]) listener(); };
+    const runTimers = async () => {
+        const timers = state.timers;
+        state.timers = [];
+        for (const timer of timers) timer.fn();
+        await new Promise(resolve => setImmediate(resolve));
+    };
+    return { api, state, notify, runTimers };
+}
+
+test('catch-up stops when another chat is opened while it prepares runs, and queues nothing from that chat', async () => {
+    const { api, state } = sidePromptsHarness();
+    state.onCompile = start => { if (start >= 10) state.chatKey = 'B'; };
+    await api.runSidePromptCatchup('');
+    // The first interval was compiled from chat A; the second was read after B was opened and is dropped.
+    assert.deepEqual(state.queued.map(job => [job.chatKey, job.readFromChat, job.range.sceneStart]), [['A', 'A', 0]]);
+});
+
+test('catch-up queues every interval into its own chat when the chat does not change', async () => {
+    const { api, state } = sidePromptsHarness();
+    await api.runSidePromptCatchup('');
+    assert.deepEqual(state.queued.map(job => [job.chatKey, job.range.sceneStart]), [['A', 0], ['A', 10], ['A', 20], ['A', 30]]);
+});
+
+test('an interval check skipped while its lane is busy runs again when the lane drains', async () => {
+    const { api, state, notify, runTimers } = sidePromptsHarness({ chatLength: 30, interval: 10 });
+    state.activeLanes.add('A|Book|Assess');
+    await api.evaluateTrackers();
+    assert.equal(state.queued.length, 0);
+    // Still busy: nothing is checked again.
+    notify();
+    assert.equal(state.timers.length, 0);
+    // The lane drains; the check runs again without a new message and queues the due run.
+    state.activeLanes.clear();
+    notify();
+    assert.equal(state.timers.length, 1);
+    await runTimers();
+    assert.deepEqual(state.queued.map(job => [job.chatKey, job.range.sceneStart, job.range.sceneEnd]), [['A', 0, 29]]);
+    assert.equal(state.listeners.size, 0);
+});
+
+test('a drained interval check inside the debounce is tried again after the debounce, not dropped', async () => {
+    const { api, state, notify, runTimers } = sidePromptsHarness({ chatLength: 30, interval: 10 });
+    state.activeLanes.add('A|Book|Assess');
+    await api.evaluateTrackers();
+    state.activeLanes.clear();
+    // The lane's last run saved just now.
+    state.lastRunAt = Date.now() - 4_000;
+    notify();
+    await runTimers();
+    assert.equal(state.queued.length, 0);
+    assert.equal(state.timers.length, 1);
+    assert.ok(state.timers[0].ms > 5_000 && state.timers[0].ms <= 6_100, `rechecks after the debounce, not ${state.timers[0].ms}ms`);
+    state.lastRunAt = Date.now() - 11_000;
+    await runTimers();
+    assert.equal(state.queued.length, 1);
+});
+
+test('an interval check skipped by the debounce alone is not re-run on a timer', async () => {
+    const { api, state } = sidePromptsHarness({ chatLength: 30, interval: 10 });
+    state.lastRunAt = Date.now() - 1_000;
+    await api.evaluateTrackers();
+    assert.equal(state.queued.length, 0);
+    assert.equal(state.timers.length, 0);
+});
+
+test('a resumed run takes the API key of the profile it came from, and never another profile', () => {
+    const { api, state } = sidePromptsHarness();
+    state.profiles = [
+        { profileKey: 'first', connection: { api: 'openai', endpoint: '', model: 'm', apiKey: 'key-first' } },
+        { profileKey: 'second', connection: { api: 'openai', endpoint: '', model: 'm', apiKey: 'key-second' } },
+    ];
+    const stored = { api: 'openai', endpoint: '', model: 'm', apiKey: null, apiKeyStripped: true, profileKey: 'second' };
+    const restored = api.restoreConnectionSecret(stored);
+    assert.equal(restored.apiKey, 'key-second');
+    assert.equal('apiKeyStripped' in restored, false);
+    state.profiles = state.profiles.slice(0, 1);
+    assert.throws(() => api.restoreConnectionSecret(stored), error => error.name === 'StmbJobNeedsReview' && /no longer saved/.test(error.message));
+    assert.throws(() => api.restoreConnectionSecret({ ...stored, profileKey: undefined }), error => error.name === 'StmbJobNeedsReview');
+});
