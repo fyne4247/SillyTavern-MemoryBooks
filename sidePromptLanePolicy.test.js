@@ -3,7 +3,7 @@
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildAutoRetryInput, getSidePromptLaneKey, laneFrontIndex, normalizeAutoRetryLimit, selectStartableJobs, takeLaneJobs } from './sidePromptLanePolicy.js';
+import { buildAutoRetryInput, createIntervalLaneWaits, getSidePromptLaneKey, laneFrontIndex, normalizeAutoRetryLimit, selectStartableJobs, takeLaneJobs } from './sidePromptLanePolicy.js';
 import { buildRetryJobInput } from './stmbJobRetryPolicy.js';
 
 const sp = (id, title, book = 'Book') => ({ id, type: 'sidePrompt', payload: { lorebookName: book, unifiedTitle: title } });
@@ -119,4 +119,21 @@ test('selectStartableJobs accepts no busy lanes from other chats', () => {
     const job = { id: 'a', type: 'sidePrompt', payload: { lorebookName: 'Book', unifiedTitle: 'Status' } };
     const picked = selectStartableJobs([job], [], { isConcurrent: () => true, limitFor: () => 7, busyLanes: null });
     assert.deepEqual(picked.map(item => item.id), ['a']);
+});
+
+test('interval waits move to resuming only once their lane is no longer active', () => {
+    const waits = createIntervalLaneWaits();
+    const active = new Set(['a', 'b']);
+    waits.wait('ka', { id: 'a' });
+    waits.wait('kb', { id: 'b' });
+    waits.wait('ka', { id: 'a' });
+    assert.equal(waits.size, 2);
+    assert.deepEqual(waits.takeDrained(lane => active.has(lane.id)), []);
+    active.delete('a');
+    assert.deepEqual(waits.takeDrained(lane => active.has(lane.id)).map(([key]) => key), ['ka']);
+    assert.equal(waits.size, 1);
+    assert.equal(waits.isResuming('ka'), true);
+    assert.equal(waits.isResuming('kb'), false);
+    waits.done('ka');
+    assert.equal(waits.isResuming('ka'), false);
 });

@@ -147,3 +147,39 @@ export function laneFrontIndex(queue = [], job) {
     const index = queue.findIndex(item => getSidePromptLaneKey(item) === lane);
     return index === -1 ? queue.length : index;
 }
+
+/**
+ * Interval side prompts whose check was skipped because their lane was busy. When the lane drains
+ * they are checked again ("resuming"); a resuming check that lands inside the side prompt's debounce
+ * is tried again once the debounce is over rather than dropped.
+ * @returns {{ wait(key: string, lane: object): void, takeDrained(isActive: (lane: object) => boolean): Array<[string, object]>, isResuming(key: string): boolean, done(key: string): void, readonly size: number }}
+ */
+export function createIntervalLaneWaits() {
+    const waiting = new Map();
+    const resuming = new Set();
+    return {
+        wait(key, lane) {
+            waiting.set(key, lane);
+        },
+        /** Moves the waits whose lane is no longer active over to resuming, and returns them. */
+        takeDrained(isActive) {
+            const drained = [];
+            for (const [key, lane] of [...waiting.entries()]) {
+                if (isActive(lane)) continue;
+                waiting.delete(key);
+                resuming.add(key);
+                drained.push([key, lane]);
+            }
+            return drained;
+        },
+        isResuming(key) {
+            return resuming.has(key);
+        },
+        done(key) {
+            resuming.delete(key);
+        },
+        get size() {
+            return waiting.size;
+        },
+    };
+}

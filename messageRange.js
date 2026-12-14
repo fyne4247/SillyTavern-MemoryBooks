@@ -24,6 +24,9 @@ export function collectHiddenRanges(messages, start, end) {
 }
 
 export async function compileMessageRange(start, end, options = {}) {
+    if (options.includeHiddenMessages) {
+        return compileScene(createSceneRequest(start, end), { includeHiddenMessages: true });
+    }
     const shouldUnhide = options.unhideBeforeMemory ??
         !!extension_settings?.STMemoryBooks?.moduleSettings?.unhideBeforeMemory;
     const hiddenRanges = shouldUnhide ? collectHiddenRanges(chat, start, end) : [];

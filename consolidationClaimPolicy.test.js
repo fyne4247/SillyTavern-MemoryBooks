@@ -3,6 +3,7 @@
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import * as retryPolicy from './stmbJobRetryPolicy.js';
 import vm from 'node:vm';
 import { readFileSync } from 'node:fs';
 import { buildAutoConsolidationPromptKey, collectClaimedSourceUids, eligibleSecondarySourceEntries, withoutClaimedEntries } from './consolidationClaimPolicy.js';
@@ -48,8 +49,10 @@ test('the job snapshot lists queued and running consolidations with their source
         .replace(/^import[\s\S]*?;\r?\n/gm, '').replace(/^export /gm, '');
     // stmbJobs.js imports the side prompt lane policy when that feature is present.
     const lanePolicy = await import('./sidePromptLanePolicy.js').catch(() => ({}));
+    const queuePolicy = await import('./stmbJobQueuePolicy.js').catch(() => ({}));
     const deps = {
-        ...lanePolicy,
+        ...lanePolicy, ...retryPolicy,
+        ...queuePolicy,
         POPUP_RESULT: { CUSTOM1: 1001 }, structuredClone, console, setTimeout, clearTimeout, AbortController,
         translate: fallback => fallback,
         createViewSort: () => ({ field: null, direction: 1, order: rows => rows, reset() {} }),

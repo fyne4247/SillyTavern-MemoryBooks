@@ -2016,13 +2016,50 @@ Use Retry All to restore the combined workflow; use Retry Memory when tracker wo
 
 Queued runs of one Side Prompt that write the same lorebook entry form a lane. Each run updates the report the previous run saved, so a lane runs one job at a time, in the order the jobs were queued. Different Side Prompts still run side by side up to **How many concurrent prompts to run at once**; that limit no longer lets two runs of the same Side Prompt run together. Memory Assistance jobs run beside Side Prompts, one Memory Assistance job at a time, instead of waiting for every running Side Prompt to finish and holding back everything queued behind them. A queued Side Prompt reads its entry's latest report when it starts, not when it was queued, so a catch-up that queues many ranges builds each report on the one before it.
 
-When a lane run fails, is blocked, or is canceled while later runs of that lane are still queued, those later runs are **Paused** instead of running on top of a missing report. Other Side Prompts keep running. The run that paused the lane offers:
+**Pause** on a Side Prompt card lets the current request finish. Later runs, including follow-ups from new Memories, wait in order. Manual pauses survive reloads even when the tracker has no waiting runs. **Resume** releases that tracker. **Resume All** releases all manual pauses in this chat. Neither retries cancellations or overrides a failure.
+
+**Cancel** skips just the selected run. Its successors use the latest saved report. The canceled run stays in the drawer until dismissed or retried. The drawer's **Retry All** retries failed, blocked and canceled jobs in this chat, respecting manual pauses. Automatic tracker retries from the drawer skip ranges already covered by a newer checkpoint. Retrying a Memory with a saved receipt resumes follow-up work. A preparation error in one tracker leaves other trackers eligible to run. A retry skips tracker requests already queued by that Memory.
+
+When a lane run fails or is blocked while later runs of that lane are still queued, those later runs are **Paused** instead of running on top of a missing report. Other Side Prompts keep running. The run that paused the lane offers:
 
 - **Retry:** rerun it first, then continue the paused runs in order.
 - **Skip:** continue the paused runs without rerunning it.
 - **Cancel paused:** cancel the paused runs of that Side Prompt.
 
 A Side Prompt's **Automatic retries for a failed run** setting (0–5, default 0 = off) reruns a failed queued run before pausing its lane. Each retry goes to the front of that Side Prompt's lane and waits 5 seconds times the attempt number (5 s, 10 s, …) before starting, so later runs of that Side Prompt stay behind it while other Side Prompts continue. Only failures are retried; blocked, Needs Review, and canceled runs are not. The failed attempt stays in the drawer without its own Retry button, and the retry row shows **Automatic retry N of M**. When the retries run out, the lane pauses as described above; a manual **Retry** then starts a fresh set of automatic retries. Automatic retry needs the job queue.
+
+### Side Prompt catch-up
+
+`/sideprompt-catchup` queues the runs Side Prompts missed since their checkpoint (`STMB_sp_<key>_lastMsgId`). The runs of one Side Prompt form a lane, so each builds on the report the run before it saved.
+
+- **Interval Side Prompts** get one run per interval, from the checkpoint (or the highest processed message when there is none) to the last message. Each chunk ends on the message that brings its visible (non-hidden) count to the interval, where the interval trigger would have fired. Without a range, the messages after the last full interval are left for the trigger.
+- **After-memory Side Prompts** get one run per saved Memory of this chat whose range ends after the checkpoint (every Memory, if the Side Prompt has never saved a report), each over that Memory's messages, as if it had run after that Memory. These runs include hidden messages within the range, including manually hidden messages, without changing chat visibility. Overlapping ranges run in order of ending message. Ranges come from the Memory entries' `STMB_start`/`STMB_end`; Memories saved from another chat into a shared lorebook are skipped.
+- `interval=N` makes any Side Prompt run every N visible messages instead (the last shorter chunk is included for Side Prompts without an interval trigger, or when a range is given).
+- `X-Y` replaces the checkpoint-to-end range: interval chunks cover X-Y, and per-Memory catch-up takes the Memories that end within X-Y.
+
+Without a name, the command covers every interval and after-memory Side Prompt the chat uses (its automatic set, or every enabled one). `/sideprompt-catchup "Name"` (quotes optional) covers one; a named Side Prompt with neither trigger must allow manual runs and needs `interval=N`. Side Prompts with runtime macros cannot be caught up. `interval=N` may be written before or after the other text.
+
+A Side Prompt that already has runs queued, running, or paused is skipped, and the interval trigger does not queue a Side Prompt that already has runs in the queue; it checks that Side Prompt again when its runs finish (after the 10-second debounce). Catch-up stops if another chat is opened while it prepares runs; runs already queued for the original chat stay queued. Catch-up needs the job queue. **How many previous memories to include** uses the most recent Memories, not those near each run.
+
+### Grouped runs
+
+Each Side Prompt and each group of other jobs sharing a title appear as one collapsible card with run counts by status and the run in progress, or the next queued run. **Show runs** lists each run; **Cancel waiting** cancels the group's queued and paused runs and leaves a running one alone. Runs that need attention (Needs Review, failed, blocked, or the run that paused a lane) keep their own card so their buttons stay visible.
+
+### Queue settings and automatic compaction
+
+**Queue settings** in the Jobs drawer controls global defaults. **Compaction** on a Side Prompt card overrides those defaults for that template across chats. Clear the Default checkbox to customize it. Automatic compaction is off initially. Enabling it permits one extra model request per oversized queued Side Prompt response using that run's connection. The extra request can incur provider charges.
+
+The extension measures the returned text before preview and save. A zero word setting reads the instruction "Absolute ceiling for the entire report: 1500 words." with your number substituted. Without that instruction, zero disables the word check. Token estimates use four characters per token, as in manual compaction. Zero disables that check. Either exceeded limit triggers compaction. Other trackers can continue within the configured concurrency limit.
+
+The unabridged response is backed up in browser storage first. **Original content** opens the current chat's local backups, including earlier runs after their cards have been dismissed. Backups remain on that browser until its storage is cleared. If backup or compaction fails, or the result is blank, longer, or still over a limit, the original goes to the normal preview and save path with a warning. No text is cut off. User edits in preview take precedence. A waiting tracker refreshes the prior report when it starts. An already submitted request keeps its original input.
+
+The optional request timeout applies to queued Memory generation, individual Side Prompt generation and automatic compaction. It defaults to off. **Stop waiting** appears after ten minutes. A timed-out generation follows normal failure and retry rules. A timed-out compaction keeps the original. The wait timer measures time since a request started, not provider progress. Returning to the tab rechecks deadlines, queue ownership and eligible jobs. A suspended browser cannot execute timers until it wakes.
+
+### Reload and closing the tab
+
+While any job is queued or running, closing or reloading the tab asks for confirmation.
+
+Queued, paused, and running Side Prompt jobs are saved to the browser's IndexedDB and resumed when the page is opened again. Memory, consolidation, Memory Assistance, and regeneration jobs are not saved, and neither is an in-progress Side Prompt batch (after-Memory Side Prompts run together). A run that was in progress is rerun unless its entry shows it saved before the page closed. API keys are not stored; a resumed run takes the key from the Memory Books profile it was queued with (saved by its profile key). If that profile was deleted, lost its key, or now uses another provider or endpoint, the run stops as blocked instead of using another profile's key. An automatic retry that was waiting out its delay starts once the delay is over. Only one tab owns the saved queue; a second tab open at the same time neither saves nor resumes it. If the owning tab sleeps long enough for another tab to take the saved queue over, the first tab stops the runs it had saved (they do not save there) and leaves them to the other tab.
 
 New runs of a paused Side Prompt wait behind the paused runs. **Dismiss completed** keeps the run that paused a lane until it is retried, skipped, or its paused runs are canceled. Stop and chat rollback cancel paused runs along with the rest of the queue.
 
@@ -2359,6 +2396,7 @@ Process an existing long chat in consecutive chunks.
 /sideprompt "Name" {{macro}}="value" [X-Y]
 /sideprompt-set "Set Name" [X-Y]
 /sideprompt-macroset "Set Name" {{macro}}="value" [X-Y]
+/sideprompt-catchup ["Name"] [interval=N] [X-Y]
 /sideprompt-on "Name" | all
 /sideprompt-off "Name" | all
 ```
