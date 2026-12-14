@@ -1,0 +1,203 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { cloneLorebookForBranch, collectKnownBranchNames } from './branchLorebooks.js';
+import { fingerprintRollbackChatPrefix as prefix, fingerprintRollbackEntry as fingerprint,
+    getRollbackEntryRange, isRollbackBaseMemory } from './memoryRollback.js';
+import { getSidePromptHistoryStreamKey } from './sidePromptHistory.js';
+
+const digest = entry => prefix([{ mes: fingerprint(entry) }], 0);
+const marker = 'STMB_branchCatchup';
+const owner = (ref, file) => JSON.stringify([ref.avatarUrl, file]);
+const binding = (meta, manual) => manual ? meta.STMemoryBooks?.manualLorebook : meta.world_info;
+const checkpoints = entry => Object.keys(entry).filter(k => /^STMB_sp_.+_lastMsgId$/.test(k));
+const bookName = async (ref, file) => 'STMB Branch ' + (await prefix([{ mes: owner(ref, file) }], 0)).replace(':', '-').slice(0, 24);
+
+function refreshSnapshot(entry, current) {
+    if (current) entry.STMB_sidePromptRegeneration.writtenFingerprint =
+        fingerprint(entry, { excludeSidePromptSnapshot: true });
+}
+
+function snapshotCurrent(entry) {
+    return entry.STMB_sidePromptRegeneration?.version === 2 &&
+        entry.STMB_sidePromptRegeneration.writtenFingerprint === fingerprint(entry, { excludeSidePromptSnapshot: true });
+}
+
+// Stage on a detached copy. Never overwrite an independent tracker or overlap a local memory.
+async function stageBranchEntry(book, source, plan, file, name, end) {
+    const data = structuredClone(book);
+    const entries = Object.values(data.entries);
+    const from = plan.ref.fileName;
+    const entry = cloneLorebookForBranch({ entries: { 0: source } }, {
+        parentChatId: from, branchChatId: file, copyNameBySource: new Map([[plan.source, name]]),
+    }).entries[0];
+    const current = snapshotCurrent(entry);
+    if (entry.STMB_sidePromptHistory && entry.STMB_sidePromptHistory.chatId !== file) return;
+    if (entry.STMB_sidePromptRegeneration && entry.STMB_sidePromptRegeneration.chatId !== file) return;
+    const range = getRollbackEntryRange(entry);
+    let uid = 0;
+    while (Object.hasOwn(data.entries, uid)) uid++;
+    if (isRollbackBaseMemory(entry)) {
+        if (!range || range.end !== end || entry.STMB_chatId !== file) return;
+        for (const old of entries.filter(isRollbackBaseMemory)) {
+            const prior = getRollbackEntryRange(old);
+            if (!prior || prior.end >= range.start && prior.start <= end) return;
+        }
+    } else {
+        if (checkpoints(entry).length !== 1) return;
+        const [key] = checkpoints(entry);
+        if (!key || Number(entry[key]) !== end) return;
+        const stream = getSidePromptHistoryStreamKey(entry.STMB_sidePromptHistory);
+        const related = entries.filter(old => Object.hasOwn(old, key) &&
+            getSidePromptHistoryStreamKey(old.STMB_sidePromptHistory) === stream);
+        if (related.some(old => Number(old[key]) >= end)) return;
+        const active = related.filter(old => !old.disable);
+        if (related.length && active.length !== 1) return;
+        const old = active[0];
+        if (old) {
+            // Only advance a copied stream while its last report is untouched.
+            if (data[marker]?.reports?.[old.uid] !== await digest(old)) return;
+            if (stream && entry.STMB_sidePromptHistory.sequence > old.STMB_sidePromptHistory.sequence) {
+                const valid = snapshotCurrent(old);
+                old.disable = true;
+                refreshSnapshot(old, valid);
+            } else {
+                uid = old.uid;
+            }
+        }
+        if (entries.some(other => other !== old && other.comment === entry.comment)) return;
+    }
+    const prior = entry.STMB_sidePromptRegeneration?.priorEntryState;
+    if (prior) prior.uid = uid;
+    entry.uid = uid;
+    refreshSnapshot(entry, current);
+    data.entries[uid] = entry;
+    return { data, entry };
+}
+
+export function createBranchCatchup(io) {
+    async function read(ref, file) {
+        const records = await io.post('/api/chats/get', {
+            avatar_url: ref.avatarUrl, ch_name: ref.characterName, file_name: file,
+        });
+        if (!Array.isArray(records) || !records[0]?.chat_metadata) return null;
+        return { meta: records[0].chat_metadata, messages: records.slice(1) };
+    }
+
+    async function prepare(manual) {
+        const ref = io.ref();
+        if (ref.type !== 'character' || !ref.avatarUrl || !ref.fileName || io.locked()) throw new Error('STMB branches: unsupported chat or locked book');
+        const messages = io.messages().map(({ send_date, name, is_user, original_avatar, mes, swipe_id }) =>
+            ({ send_date, name, is_user, original_avatar, mes, swipe_id }));
+        const meta = io.meta();
+        const links = collectKnownBranchNames(io.messages());
+        const list = await io.post('/api/characters/chats', { avatar_url: ref.avatarUrl, metadata: true });
+        const targets = [];
+        const uses = new Map();
+        for (const row of list) {
+            const name = binding(row.chat_metadata || {}, manual);
+            if (name) uses.set(name, (uses.get(name) || 0) + 1);
+        }
+        for (const row of list) {
+            const file = row.file_name.replace(/\.jsonl$/i, '');
+            if (!file || file === ref.fileName) continue;
+            const other = await read(ref, file);
+            if (!other) continue;
+            const linked = links.has(file) || meta.main_chat === file || other.meta.main_chat === ref.fileName ||
+                (meta.main_chat && meta.main_chat === other.meta.main_chat) || collectKnownBranchNames(other.messages).has(ref.fileName);
+            // Never infer kinship from a stock greeting alone.
+            let shared = 0;
+            while (shared < messages.length && shared < other.messages.length &&
+                Object.entries(messages[shared]).every(([k, v]) => (v ?? null) === (other.messages[shared]?.[k] ?? null))) shared++;
+            if (shared < (linked ? 1 : 2)) continue;
+            const bound = binding(other.meta, manual);
+            targets.push({ file, shared, bound, sharedBook: (uses.get(bound) || 0) > 1 });
+        }
+        return async end => {
+            const hash = await prefix(messages, end);
+            if (!hash || hash !== await prefix(io.messages(), end) ||
+                owner(ref, ref.fileName) !== owner(io.ref(), io.ref().fileName)) throw new Error('STMB branches: chat changed');
+            return { ref, manual, targets: targets.filter(target => target.shared > end), end, hash };
+        };
+    }
+
+    async function copy(plan, { file, bound, sharedBook }, source) {
+        const { ref, manual, end, hash } = plan;
+        if (sharedBook && bound !== plan.source) return;
+        const generated = await bookName(ref, file);
+        const name = bound && bound !== plan.source ? bound : generated;
+        if (name === plan.source) return;
+        await io.lane(name, async () => {
+            const fresh = await read(ref, file);
+            if (!fresh || binding(fresh.meta, manual) !== bound || await prefix(fresh.messages, end) !== hash) return;
+            if (fresh.meta.STMemoryBooks?.narratorMode?.enabled) return;
+            const exists = io.names().includes(name);
+            if (!exists && name !== generated) return;
+            const book = exists ? await io.load(name) : { entries: {} };
+            if (!book?.entries) return;
+            // Avoid clobbering edits from another tab or a stale world-info cache.
+            const disk = await io.post('/api/worldinfo/get', { name });
+            if (fingerprint(disk) !== fingerprint(book)) throw new Error('STMB branches: book changed');
+            const state = book[marker];
+            if (state && (state.owner !== owner(ref, file) || state.manual !== manual ||
+                await prefix(fresh.messages, state.end) !== state.hash)) return;
+            if (exists) {
+                const ids = Object.values(book.entries).flatMap(e => [e.STMB_chatId, e.STMB_sidePromptHistory?.chatId]).filter(Boolean);
+                if (ids.some(id => id !== file)) return;
+                if (!state && (name === generated || !ids.length)) return;
+            }
+            const staged = await stageBranchEntry(book, source, plan, file, name, end);
+            if (!staged) return;
+            const { data, entry } = staged;
+            const mark = data[marker] ||= { owner: owner(ref, file), manual, end, hash, inherited: bound || '', reports: {} };
+            if (end > mark.end) Object.assign(mark, { end, hash });
+            if (!isRollbackBaseMemory(source)) {
+                mark.reports[entry.uid] = await digest(entry);
+            }
+            await io.save(name, data);
+            if (!exists) await io.refresh();
+        });
+    }
+
+    async function distribute(plan, sourceName, source) {
+        if (!plan?.hash || !source || !sourceName) return;
+        source = structuredClone(source);
+        for (const target of plan.targets) {
+            try {
+                await copy({ ...plan, source: sourceName }, target, source);
+            } catch (error) {
+                io.warn(error);
+            }
+        }
+    }
+
+    async function attach(manual) {
+        const ref = io.ref();
+        if (ref.type !== 'character' || !ref.fileName || !ref.avatarUrl || io.locked()) return;
+        const file = ref.fileName;
+        const meta = io.meta();
+        const bound = binding(meta, manual);
+        const generated = await bookName(ref, file);
+        const name = bound && bound !== generated && io.names().includes(bound) &&
+            (await io.load(bound))?.[marker]?.owner === owner(ref, file) ? bound : generated;
+        if (!name || !io.names().includes(name)) return;
+        const book = await io.load(name);
+        const state = book?.[marker];
+        if (!state || state.owner !== owner(ref, file) || state.manual !== manual ||
+            (bound && bound !== name && bound !== state.inherited) ||
+            await prefix(io.messages(), state.end) !== state.hash) return;
+        if (io.locked() || meta !== io.meta() || binding(meta, manual) !== bound || owner(io.ref(), io.ref().fileName) !== state.owner) return;
+        const stmb = meta.STMemoryBooks ||= {};
+        if (manual) stmb.manualLorebook = name;
+        else meta.world_info = name;
+        let high = stmb.highestMemoryProcessed ?? -1;
+        const ranges = Object.values(book.entries).filter(e => isRollbackBaseMemory(e) && e.STMB_chatId === file)
+            .map(getRollbackEntryRange).filter(Boolean).sort((a,b) => a.start - b.start);
+        for (const range of ranges) {
+            if (range.start <= high + 1) high = Math.max(high, range.end);
+        }
+        if (!stmb.highestMemoryProcessedManuallySet && high >= 0 && high > (stmb.highestMemoryProcessed ?? -1)) {
+            stmb.highestMemoryProcessed = high;
+        } else if (bound === name) return;
+        await io.saveMeta();
+    }
+    return { prepare, distribute, attach };
+}

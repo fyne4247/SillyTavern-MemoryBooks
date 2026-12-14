@@ -932,7 +932,12 @@ function getAutomaticSetSkippedItems(skipped = [], trigger) {
     ));
 }
 
-function buildSidePromptJob({ tpl, lore, compiledScene, prepared, runtimeMacros = {}, trigger = 'manual', setMeta = null, chatRef: providedChatRef = null, chatKey: providedChatKey = null, parentJobId = '', parentJobOrder = null }) {
+let distributeBranches;
+export function setBranchDistributor(distribute) {
+    distributeBranches = distribute;
+}
+
+function buildSidePromptJob({ branchPlan = null, tpl, lore, compiledScene, prepared, runtimeMacros = {}, trigger = 'manual', setMeta = null, chatRef: providedChatRef = null, chatKey: providedChatKey = null, parentJobId = '', parentJobOrder = null }) {
     const lbs = getEffectiveLorebookSettingsForTemplate(tpl);
     const { defaults, entryOverrides } = makeUpsertParamsFromLorebook(lbs, runtimeMacros);
     const chatRef = providedChatRef || getCurrentStmbChatRef();
@@ -950,6 +955,7 @@ function buildSidePromptJob({ tpl, lore, compiledScene, prepared, runtimeMacros 
             sceneEnd: compiledScene.metadata.sceneEnd,
         } : null,
         payload: {
+            branchPlan,
             trigger,
             tpl: structuredClone(tpl),
             lorebookName: lore?.name || '',
@@ -1157,6 +1163,7 @@ async function executeQueuedSidePromptJob(job, context) {
         }
     }
     context.throwIfCancelled();
+    let saved;
     context.setState('saving', { detail: lorebookName });
     await withStmbWriteLane({ type: 'lorebook', name: lorebookName }, async () => {
         // A run canceled (or moved to another tab) while it waited for the lorebook does not save.
@@ -1166,7 +1173,7 @@ async function executeQueuedSidePromptJob(job, context) {
             throw new Error(`Lorebook "${lorebookName}" could not be loaded.`);
         }
         context.throwIfCancelled();
-        await upsertLorebookEntryByTitle(
+        saved = await upsertLorebookEntryByTitle(
             lorebookName,
             fresh,
             payload.unifiedTitle,
@@ -1192,6 +1199,7 @@ async function executeQueuedSidePromptJob(job, context) {
             },
         );
     });
+    if (payload.branchPlan) await distributeBranches(payload.branchPlan, lorebookName, saved.savedEntry);
     context.setResult({ lorebookName, title: payload.unifiedTitle });
 }
 
@@ -2348,6 +2356,7 @@ export async function runSidePromptCatchup(rawArgs = '', options = {}) {
         }
 
         // What to catch up: the chat's interval and after-memory side prompts, or the one named.
+        const plan = await options.prepareBranches?.();
         let runItems = await resolveCatchupRunItems();
         if (!stillOriginChat()) {
             toastr.warning(chatChangedMessage(), 'STMemoryBooks');
@@ -2524,7 +2533,10 @@ export async function runSidePromptCatchup(rawArgs = '', options = {}) {
                 throwIfStmbStopped(runEpoch);
                 // Compiling and preparing read the open chat; drop this run if another chat was opened meanwhile.
                 if (!stillOriginChat()) break;
+                const branchPlan = plan ? await plan(compiled.metadata.sceneEnd) : null;
+                if (!stillOriginChat()) break;
                 const queuedJob = enqueueStmbJob(buildSidePromptJob({
+                    branchPlan,
                     tpl,
                     lore,
                     compiledScene: compiled,

@@ -4,6 +4,7 @@
 import { MEMORY_REMINDER_DEFAULTS, normalizeReminderInterval, createMemoryReminderController } from './memoryReminders.js';
 
 import {
+  getRequestHeaders,
   eventSource,
   event_types,
   chat,
@@ -48,6 +49,7 @@ import {
 } from "./chatcompile.js";
 import { createMemory, parseAIJsonResponse } from "./stmemory.js";
 import {
+  saveSidePromptLorebookChecked,
   addMemoryToLorebook,
   DEFAULT_LOREBOOK_ENTRY_SETTINGS,
   getDefaultTitleFormats,
@@ -58,6 +60,8 @@ import {
   normalizeLorebookEntrySettings,
 } from "./addlore.js";
 import { autoCreateLorebook } from "./autocreate.js";
+import { createBranchCatchup } from "./branchCatchup.js";
+import { setBranchDistributor } from "./sidePrompts.js";
 import { createBranchLorebookController } from "./branchLorebooks.js";
 import {
   initializePendingProgress, progressChatLoaded, captureProgressSource, buildProgressOrigin,
@@ -550,6 +554,43 @@ function getAIReferenceManualData() {
 }
 
 let hasBeenInitialized = false;
+
+const manualCatchup = () => !!initializeSettings().moduleSettings.manualModeEnabled;
+const branchCatchup = createBranchCatchup({
+  ref: getCurrentStmbChatRef,
+  messages: () => chat,
+  meta: () => chat_metadata,
+  locked: () => getCurrentMemoryBooksContext()?.isNarratorMode ||
+    (manualCatchup() && getCurrentManualLorebookResolution({ settings: initializeSettings() }).source === "character-lock"),
+  names: () => world_names || [],
+  lane: (name, task) => withStmbWriteLane({ type: "lorebook", name }, task),
+  load: loadWorldInfo,
+  save: saveSidePromptLorebookChecked,
+  refresh: updateWorldInfoList,
+  saveMeta: saveMetadata,
+  warn: error => {
+    console.warn("STMemoryBooks: Branch catch-up", error);
+    toastr.warning(String(error.message), "STMemoryBooks");
+  },
+  async post(path, body) {
+    const response = await fetch(path, {
+      method: "POST", headers: getRequestHeaders(), body: JSON.stringify(body),
+    });
+    if (!response.ok) throw new Error(path + " " + response.status);
+    return response.json();
+  },
+});
+setBranchDistributor(branchCatchup.distribute);
+
+function branchArgument() {
+  return SlashCommandNamedArgument.fromProps({
+    name: "branches",
+    description: translate("Copy Memory Books on branch", "STMemoryBooks_CopyMemoryBooksOnBranch"),
+    typeList: [ARGUMENT_TYPE.BOOLEAN],
+    isRequired: false,
+  });
+}
+
 let branchLorebookController = null;
 const deferredQueuedAutoHideRanges = new Map();
 let autoSummaryJobRetryInFlight = false;
@@ -1502,6 +1543,11 @@ async function handleChatChanged(chatId) {
   getMemoryReminderController().dismiss();
   progressChatLoaded();
   await getBranchLorebookController().handleChatChanged(chatId);
+  try {
+    await branchCatchup.attach(manualCatchup());
+  } catch (error) {
+    console.warn("STMemoryBooks: Branch catch-up binding failed", error);
+  }
   console.log(
     translate(
       "STMemoryBooks: Chat changed - updating scene state",
@@ -1712,7 +1758,7 @@ async function runSceneMemoryRange(startId, endId, options = {}) {
     );
   }
 
-  return (await initiateMemoryCreation()) === true;
+  return (await initiateMemoryCreation(null, options.branchPlan)) === true;
 }
 
 function compileSceneForCatchupPreflight(sceneRequest, unhideBeforeMemory) {
@@ -2009,6 +2055,8 @@ async function handleStmbCatchupCommand(namedArgs) {
       translate("STMemoryBooks", "index.toast.title"),
     );
 
+    const origin = getStmbChatKey();
+    const plan = String(namedArgs?.branches) === "true" ? await branchCatchup.prepare(manualCatchup()) : null;
     for (let i = 0; i < chunks.length; i++) {
       const chunk = chunks[i];
       toastr.info(
@@ -2016,7 +2064,10 @@ async function handleStmbCatchupCommand(namedArgs) {
         translate("STMemoryBooks", "index.toast.title"),
       );
 
+      const branchPlan = plan ? await plan(chunk.end) : null;
+      if (origin !== getStmbChatKey()) return "";
       const success = await runSceneMemoryRange(chunk.start, chunk.end, {
+        branchPlan,
         showSceneToast: false,
       });
 
@@ -2193,6 +2244,7 @@ async function handleSidePromptCommand(namedArgs, unnamedArgs) {
 
 async function handleSidePromptCatchupCommand(namedArgs, unnamedArgs) {
   return runSidePromptCatchup(String(unnamedArgs || "").trim(), {
+    prepareBranches: String(namedArgs?.branches) === "true" ? () => branchCatchup.prepare(manualCatchup()) : null,
     interval: namedArgs?.interval,
   });
 }
@@ -5795,6 +5847,11 @@ async function executeMemoryGeneration(
       throw new Error(addResult.error || "Failed to add memory to lorebook");
     }
 
+    if (generationRetryState.branchPlan) {
+      await branchCatchup.distribute(generationRetryState.branchPlan, addResult.lorebookName,
+        lorebookValidation.data.entries[addResult.entryId]);
+    }
+
     // Run side prompts that are enabled to run with memories
     try {
       const connDbg =
@@ -6537,6 +6594,9 @@ async function executeQueuedMemoryJob(job, jobContext) {
   };
   payload.resumeSavedMemory = true;
   payload.retryMemoryResult = deepClone(job.result);
+  if (payload.branchPlan) {
+    await branchCatchup.distribute(payload.branchPlan, lorebookName, latestLorebookData.entries[addResult.entryId]);
+  }
   const progressResult = await updateHighestMemoryProcessedForChatRef(job.chatRef, sceneData.sceneEnd, {
     jobId: job.id,
     operationId: payload.progressOperationId || (payload.progressOperationId = job.id),
@@ -7021,7 +7081,7 @@ async function showConsolidationRecoveryPopup() {
   await shown;
 }
 
-async function initiateMemoryCreation(selectedProfileIndex = null) {
+async function initiateMemoryCreation(selectedProfileIndex = null, branchPlan = null) {
   const reminderChatKey = getStmbChatKey();
   if (guardPendingProgress()) return false;
   // Early validation checks (no flag set yet) - GROUP CHAT COMPATIBLE
@@ -7205,6 +7265,7 @@ async function initiateMemoryCreation(selectedProfileIndex = null) {
         return false;
       }
       if (guardPendingProgress(job.chatKey)) return false;
+      if (branchPlan) job.payload.branchPlan = branchPlan;
       enqueueStmbJob(job);
       toastr.info(
         translate("Memory job queued.", "STMemoryBooks_Jobs_MemoryQueued"),
@@ -7221,7 +7282,7 @@ async function initiateMemoryCreation(selectedProfileIndex = null) {
       0,
       null,
       manualGroupLorebookValidation,
-      { memoryOriginSnapshot },
+      { memoryOriginSnapshot, branchPlan },
     );
   } catch (error) {
     console.error(
@@ -12588,6 +12649,7 @@ function registerSlashCommands() {
       "STMemoryBooks_Slash_Catchup_Help",
     ),
     namedArgumentList: [
+      branchArgument(),
       SlashCommandNamedArgument.fromProps({
         name: "interval",
         description: translate(
@@ -12648,6 +12710,7 @@ function registerSlashCommands() {
       "STMemoryBooks_Slash_SidePromptCatchup_Help",
     ),
     namedArgumentList: [
+      branchArgument(),
       SlashCommandNamedArgument.fromProps({
         name: "interval",
         description: translate(
