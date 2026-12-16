@@ -242,3 +242,111 @@ test('active progress stays manual and does not write across a chat switch durin
     await f.open('A');
     assert.equal(f.meta.A.STMemoryBooks.highestMemoryProcessed, 59);
 });
+
+test('inheriting a shared book keeps only legacy and modern reports with shared checkpoints and prior states', async () => {
+    const f = fixture();
+    f.meta.C.world_info = f.meta.A.world_info = 'source';
+    const snapshot = priorEntryState => ({ chatId: 'C', sceneStart: 20, sceneEnd: 39, priorEntryState });
+    const entries = {
+        1: { uid: 1, comment: 'Legacy tracker', STMB_tracker_lastMsgId: '19' },
+        2: { uid: 2, comment: 'Legacy score', STMB_score_lastMsgId: 39,
+            STMB_sidePromptRegeneration: snapshot({ STMB_tracker_lastMsgId: 19 }) },
+        3: { uid: 3, comment: 'Future tracker', STMB_tracker_lastMsgId: 219 },
+        4: { uid: 4, comment: 'Future score', STMB_score_lastMsgId: 219 },
+        5: { uid: 5, comment: 'Future legacy checkpoint', STMB_sp_test_lastMsgId: 39, STMB_score_lastMsgId: 219 },
+        6: { uid: 6, comment: 'Future prior state', STMB_tracker_lastMsgId: 39,
+            STMB_sidePromptRegeneration: snapshot({ STMB_tracker_lastMsgId: 19, STMB_score_lastMsgId: 219 }) },
+        7: { uid: 7, comment: 'Another chat’s snapshot', STMB_sp_test_lastMsgId: 39,
+            STMB_sidePromptRegeneration: { ...snapshot(null), chatId: 'Other' } },
+        8: { uid: 8, comment: 'Malformed checkpoint', STMB_score_lastMsgId: false },
+        9: { uid: 9, comment: 'Ordinary lorebook entry' },
+        10: { uid: 10, comment: 'Unverifiable report', STMB_sidePromptRegeneration: snapshot(null) },
+        11: { uid: 11, comment: 'Another chat’s prior state', STMB_tracker_lastMsgId: 39,
+            STMB_sidePromptRegeneration: snapshot({ STMB_score_lastMsgId: 19, STMB_sidePromptHistory: { chatId: 'Other' } }) },
+        12: { uid: 12, comment: 'Title only (STMB Tracker)' },
+        13: { uid: 13, comment: 'Prior text changed', STMB_tracker_lastMsgId: 39,
+            STMB_sidePromptRegeneration: { ...snapshot({ STMB_score_lastMsgId: 19, content: 'Earlier text' }),
+                priorContent: 'Unverified text' } },
+    };
+    f.books.source = { entries: structuredClone(entries) };
+    const plan = await f.api.prepare(false);
+
+    await f.api.distribute(await plan(19), 'source', memory(0, 19));
+
+    const book = await f.open('A');
+    assert.notEqual(book, f.books.source);
+    assert.deepEqual(Object.values(book.entries).filter(entry => entry.comment).map(entry => entry.comment),
+        ['Legacy tracker', 'Legacy score', 'Ordinary lorebook entry']);
+    assert.equal(book.entries[2].STMB_sidePromptRegeneration.chatId, 'A');
+    assert.deepEqual(f.books.source.entries, entries);
+    assert.deepEqual(f.warnings, []);
+});
+
+for (const manual of [false, true]) {
+    for (const inherited of [false, true]) {
+        test(`clearing an attached ${manual ? 'manual' : 'chat-bound'} book respects the user after an ${inherited ? 'inherited' : 'empty'} start`, async () => {
+            const f = fixture();
+            const bindingKey = manual ? 'manualLorebook' : 'world_info';
+            const metadata = id => manual ? f.meta[id].STMemoryBooks ??= {} : f.meta[id];
+            metadata('C')[bindingKey] = 'source';
+            if (inherited) metadata('A')[bindingKey] = 'source';
+            f.books.source = { entries: {} };
+            const first = await f.api.prepare(manual);
+            const queued = await first(39);
+            await f.api.distribute(await first(19), 'source', memory(0, 19));
+
+            assert.ok(await f.open('A', manual));
+            const generated = metadata('A')[bindingKey];
+            assert.notEqual(generated, 'source');
+            const saved = structuredClone(f.books[generated]);
+            assert.equal(f.meta.A.STMemoryBooks.branchCatchupAttachedBooks[manual ? 'manual' : 'chat'], generated);
+            if (inherited) {
+                // Older generated books lacked a chat-side attachment record.
+                delete f.meta.A.STMemoryBooks.branchCatchupAttachedBooks;
+            }
+            delete metadata('A')[bindingKey];
+            f.switchTo('C');
+
+            // A job prepared before clearing and a new run after clearing both leave the old book alone.
+            await f.api.distribute(queued, 'source', memory(20, 39));
+            const later = await f.api.prepare(manual);
+            await f.api.distribute(await later(59), 'source', memory(40, 59));
+
+            assert.equal(await f.open('A', manual), undefined);
+            assert.equal(metadata('A')[bindingKey], undefined);
+            assert.deepEqual(f.books[generated], saved);
+            if (!inherited) {
+                delete f.books[generated];
+                f.switchTo('C');
+                const afterRemoval = await f.api.prepare(manual);
+                await f.api.distribute(await afterRemoval(79), 'source', memory(60, 79));
+                assert.equal(f.books[generated], undefined);
+            }
+        });
+    }
+}
+
+
+test('an open chat’s unsaved clear wins over its old saved binding', async () => {
+    let savedA;
+    const f = fixture({ post: async (path, body) => {
+        if (path === '/api/worldinfo/get') return f.books[body.name] || { entries: {} };
+        if (path === '/api/characters/chats') {
+            return Object.keys(f.chats).map(id => ({ file_name: id + '.jsonl', chat_metadata: f.meta[id] }));
+        }
+        return [{ chat_metadata: body.file_name === 'A' && savedA ? savedA : f.meta[body.file_name] },
+            ...f.chats[body.file_name]];
+    } });
+    const first = await f.api.prepare(false);
+    const queued = await first(39);
+    await f.api.distribute(await first(19), 'source', memory(0, 19));
+    await f.open('A');
+    savedA = structuredClone(f.meta.A);
+    const oldBook = structuredClone(f.books[savedA.world_info]);
+    delete f.meta.A.world_info;
+
+    await f.api.distribute(queued, 'source', memory(20, 39));
+
+    assert.equal(f.meta.A.world_info, undefined);
+    assert.deepEqual(f.books[savedA.world_info], oldBook);
+});

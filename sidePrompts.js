@@ -46,7 +46,7 @@ import {
     buildSidePromptRegenerationSnapshot,
     SIDE_PROMPT_REGENERATION_METADATA_KEY,
 } from './memoryRegeneration.js';
-import { buildSidePromptHistoryRequest, resolveSidePromptHistory } from './sidePromptHistory.js';
+import { buildSidePromptHistoryRequest, isSidePromptEntryTitle as isReportTitle, resolveSidePromptHistory } from './sidePromptHistory.js';
 
 
 const MODULE_NAME = 'STMemoryBooks-SidePrompts';
@@ -589,12 +589,7 @@ function getSidePromptTitleSuffix() {
 }
 
 export function isSidePromptEntryTitle(title) {
-    if (typeof title !== 'string') return false;
-    const clean = title.trimEnd();
-    return clean.endsWith(STMB_SIDE_PROMPT_TITLE_SUFFIX)
-        || clean.endsWith(' (STMB Plotpoints)')
-        || clean.endsWith(' (STMB Scoreboard)')
-        || clean.endsWith(' (STMB Tracker)');
+    return isReportTitle(title);
 }
 
 function getResolvedSidePromptTitleBase(tpl, runtimeMacros = {}) {

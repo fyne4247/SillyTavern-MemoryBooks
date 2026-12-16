@@ -2,13 +2,15 @@
 import { cloneLorebookForBranch, collectKnownBranchNames } from './branchLorebooks.js';
 import { fingerprintRollbackChatPrefix as prefix, fingerprintRollbackEntry as fingerprint,
     getRollbackEntryRange, isRollbackBaseMemory } from './memoryRollback.js';
-import { getSidePromptHistoryStreamKey } from './sidePromptHistory.js';
+import { getSidePromptHistoryStreamKey, isSidePromptEntryTitle } from './sidePromptHistory.js';
 
 const digest = entry => prefix([{ mes: fingerprint(entry) }], 0);
 const marker = 'STMB_branchCatchup';
 const owner = (ref, file) => JSON.stringify([ref.avatarUrl, file]);
-const binding = (meta, manual) => manual ? meta.STMemoryBooks?.manualLorebook : meta.world_info;
+const binding = (meta, manual) => (manual ? meta.STMemoryBooks?.manualLorebook : meta.world_info) || '';
+const attachmentMode = manual => manual ? 'manual' : 'chat';
 const checkpoints = entry => Object.keys(entry).filter(k => /^STMB_sp_.+_lastMsgId$/.test(k));
+const legacyCheckpoints = ['STMB_tracker_lastMsgId', 'STMB_score_lastMsgId'];
 const bookName = async (ref, file) => 'STMB Branch ' + (await prefix([{ mes: owner(ref, file) }], 0)).replace(':', '-').slice(0, 24);
 
 function getPreviousMemoryEnd(summaries = [], file) {
@@ -34,15 +36,42 @@ function snapshotCurrent(entry) {
         entry.STMB_sidePromptRegeneration.writtenFingerprint === fingerprint(entry, { excludeSidePromptSnapshot: true });
 }
 
-// Older snapshots can contain a complete prior entry. Neither the prompt input
-// nor a rollback snapshot may reach past the verified shared range.
-function safePrior(entry, end) {
+function acceptsBinding(meta, bound, name, manual, inherited) {
+    return bound === name || (bound === inherited &&
+        meta.STMemoryBooks?.branchCatchupAttachedBooks?.[attachmentMode(manual)] !== name);
+}
+
+function reportCheckpointKeys(entry) {
+    return [...checkpoints(entry), ...legacyCheckpoints.filter(key => Object.hasOwn(entry, key))];
+}
+
+function checkpointIsShared(value, end) {
+    if (typeof value !== 'number' && (typeof value !== 'string' || !value.trim())) return false;
+    const index = Number(value);
+    return Number.isSafeInteger(index) && index >= 0 && index <= end;
+}
+
+function reportIsShared(entry, end) {
+    const values = reportCheckpointKeys(entry).map(key => entry[key]).filter(value => value != null);
+    return values.length > 0 && values.every(value => checkpointIsShared(value, end));
+}
+
+function belongsToChat(entry, file) {
+    return ![entry.STMB_chatId, entry.STMB_sidePromptHistory?.chatId].some(chat => chat && chat !== file);
+}
+
+// A report cannot bring along prior text or a restorable entry from beyond the
+// shared range, even when its own checkpoint fits.
+function safePrior(entry, end, file) {
     const snapshot = entry.STMB_sidePromptRegeneration;
-    const old = snapshot?.priorEntryState;
-    if (!old) return !snapshot?.priorContent;
-    const values = checkpoints(old).map(key => old[key]);
-    if (!values.length) values.push(old.STMB_tracker_lastMsgId ?? old.STMB_score_lastMsgId);
-    return values.every(value => Number.isInteger(value) && value >= 0 && value <= end);
+    if (snapshot == null) return true;
+    if (typeof snapshot !== 'object' || Array.isArray(snapshot) || (snapshot.chatId && snapshot.chatId !== file) ||
+        (snapshot.sceneEnd !== undefined && !checkpointIsShared(snapshot.sceneEnd, end))) return false;
+    const prior = snapshot.priorEntryState;
+    if (prior == null) return !snapshot.priorContent && !snapshot.priorEntryExisted;
+    return typeof prior === 'object' && !Array.isArray(prior) && !prior.STMB_sidePromptRegeneration &&
+        snapshot.priorEntryExisted !== false && (!snapshot.priorContent || snapshot.priorContent === prior.content) &&
+        belongsToChat(prior, file) && reportIsShared(prior, end);
 }
 
 async function inheritBook(original, plan, file, name, source, sharedEnd) {
@@ -60,15 +89,18 @@ async function inheritBook(original, plan, file, name, source, sharedEnd) {
             delete data.entries[id];
             continue;
         }
-        if ([entry.STMB_chatId, entry.STMB_sidePromptHistory?.chatId].some(chat => chat && chat !== file)) return;
+        if (!belongsToChat(entry, file)) return;
         if (isRollbackBaseMemory(entry)) {
             const range = getRollbackEntryRange(entry);
             if (!range) return;
             if (range.end > sharedEnd) delete data.entries[id];
-        } else if (checkpoints(entry).length) {
-            const last = entry[checkpoints(entry)[0]];
-            if (!Number.isInteger(last) || last > sharedEnd || !safePrior(entry, sharedEnd)) delete data.entries[id];
-            else reports[id] = await digest(entry);
+        } else if (reportCheckpointKeys(entry).length || entry.STMB_sidePromptHistory || entry.STMB_sidePromptRegeneration ||
+            isSidePromptEntryTitle(entry.comment)) {
+            if (!reportIsShared(entry, sharedEnd) || !safePrior(original.entries[id], sharedEnd, plan.ref.fileName)) {
+                delete data.entries[id];
+            } else {
+                reports[id] = await digest(entry);
+            }
         } else if (entry.stmbSummary || entry.stmbArc || entry.stmemorybooks || entry.STMB_chatId) {
             // Unverifiable coverage: leave the existing binding intact.
             return;
@@ -194,8 +226,9 @@ export function createBranchCatchup(io) {
         };
     }
 
-    async function copy(plan, { file, bound, sharedBook, shared, sharedHash }, source) {
+    async function copy(plan, { file, bound: plannedBinding, sharedBook, shared, sharedHash }, source) {
         const { ref, manual, end, contextEnd, contextHash } = plan;
+        const bound = plannedBinding || '';
         if (shared <= contextEnd || (sharedBook && bound !== plan.source)) return;
         const generated = await bookName(ref, file);
         const name = bound && bound !== plan.source ? bound : generated;
@@ -214,7 +247,8 @@ export function createBranchCatchup(io) {
             const disk = await io.post('/api/worldinfo/get', { name });
             if (fingerprint(disk) !== fingerprint(book)) throw new Error('STMB branches: book changed');
             const state = book[marker];
-            if (actual !== bound && (!state || state.inherited !== (bound || ''))) return;
+            if (actual !== bound && (!state || state.inherited !== bound)) return;
+            if (name === generated && !acceptsBinding(fresh.meta, actual, name, manual, state?.inherited ?? bound)) return;
             if (state && (state.owner !== owner(ref, file) || state.manual !== manual ||
                 await prefix(fresh.messages, state.end) !== state.hash)) return;
             if (exists) {
@@ -233,16 +267,24 @@ export function createBranchCatchup(io) {
             const staged = await stageBranchEntry(seed, source, plan, file, name, end);
             if (!staged) return;
             const { data, entry } = staged;
-            const mark = data[marker] ||= { owner: owner(ref, file), manual, ...coverage, inherited: bound || '', reports: seed.reports };
+            const mark = data[marker] ||= { owner: owner(ref, file), manual, ...coverage, inherited: bound, reports: seed.reports };
             if (contextEnd > mark.end) Object.assign(mark, { end: contextEnd, hash: contextHash });
             if (!isRollbackBaseMemory(source)) {
                 mark.reports[entry.uid] = await digest(entry);
+            }
+            const liveRef = io.ref();
+            if (name === generated && liveRef.type === 'character' && owner(liveRef, liveRef.fileName) === mark.owner) {
+                // The open chat can have an unsaved binding change that the disk read did not see.
+                const liveMeta = io.meta();
+                if (!acceptsBinding(liveMeta, binding(liveMeta, manual), name, manual, mark.inherited)) return;
             }
             await io.save(name, data);
             if (!exists) await io.refresh();
             if (isRollbackBaseMemory(source)) {
                 const meta = io.meta();
-                if (binding(meta, manual) === name) await reconcileActiveBook(meta, name, file, name, manual, data);
+                if (binding(meta, manual) === name) {
+                    await reconcileActiveBook(meta, name, file, name, manual, data, name === generated);
+                }
             }
         });
     }
@@ -254,7 +296,8 @@ export function createBranchCatchup(io) {
         const contextEnd = Math.max(plan.end, previousEnd);
         const contextHash = contextEnd === plan.end ? plan.hash : plan.contextEnd === contextEnd && plan.contextHash;
         if (!contextHash) return;
-        if (!isRollbackBaseMemory(source) && (!safePrior(source, plan.end) ||
+        if (!isRollbackBaseMemory(source) && (!reportIsShared(source, plan.end) ||
+            !safePrior(source, plan.end, plan.ref.fileName) ||
             (Object.hasOwn(plan, 'priorEnd') && (!Number.isInteger(plan.priorEnd) || plan.priorEnd > plan.end)))) return;
         source = structuredClone(source);
         for (const target of plan.targets) {
@@ -278,10 +321,10 @@ export function createBranchCatchup(io) {
         if (!name || !io.names().includes(name)) return;
         const book = await io.load(name);
         if (book?.[marker]?.owner !== owner(ref, file)) return;
-        await reconcileActiveBook(meta, bound, file, name, manual, book);
+        await reconcileActiveBook(meta, bound, file, name, manual, book, name === generated);
     }
 
-    async function reconcileActiveBook(meta, bound, file, name, manual, book) {
+    async function reconcileActiveBook(meta, bound, file, name, manual, book, generated) {
         const state = book[marker];
         const isCurrent = () => {
             const ref = io.ref();
@@ -289,9 +332,16 @@ export function createBranchCatchup(io) {
                 meta === io.meta() && binding(meta, manual) === bound && !io.locked() &&
                 (!io.manual || io.manual() === manual);
         };
-        if (state.manual !== manual || (bound && bound !== name && bound !== state.inherited) || !isCurrent() ||
-            await prefix(io.messages(), state.end) !== state.hash || !isCurrent()) return;
+        if (state.manual !== manual || !acceptsBinding(meta, bound, name, manual, state.inherited) || !isCurrent() ||
+            await prefix(io.messages(), state.end) !== state.hash || !isCurrent() ||
+            !acceptsBinding(meta, bound, name, manual, state.inherited)) return;
         const stmb = meta.STMemoryBooks ||= {};
+        const mode = attachmentMode(manual);
+        const rememberAttachment = generated && stmb.branchCatchupAttachedBooks?.[mode] !== name;
+        if (rememberAttachment) {
+            // Persist this with the binding so a later empty binding is recognizable as a removal.
+            stmb.branchCatchupAttachedBooks = { ...stmb.branchCatchupAttachedBooks, [mode]: name };
+        }
         if (manual) stmb.manualLorebook = name;
         else meta.world_info = name;
         let high = stmb.highestMemoryProcessed ?? -1;
@@ -302,7 +352,7 @@ export function createBranchCatchup(io) {
         }
         if (!stmb.highestMemoryProcessedManuallySet && high >= 0 && high > (stmb.highestMemoryProcessed ?? -1)) {
             stmb.highestMemoryProcessed = high;
-        } else if (bound === name) return;
+        } else if (bound === name && !rememberAttachment) return;
         await io.saveMeta();
     }
     return { prepare, withPreviousMemories, distribute, attach };
