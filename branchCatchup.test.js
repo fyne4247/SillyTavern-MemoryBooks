@@ -25,7 +25,7 @@ function fixture(overrides = {}) {
         save: async (name, data) => { books[name] = structuredClone(data); },
         refresh() {}, saveMeta() {}, lane: (_, work) => work(), warn: e => warnings.push(e), ...overrides,
     });
-    return { api, chats, meta, books, warnings, open: async (id, manual = false) => {
+    return { api, chats, meta, books, warnings, switchTo: id => { active = id; }, open: async (id, manual = false) => {
         active = id;
         await api.attach(manual);
         return books[manual ? meta[id].STMemoryBooks?.manualLorebook : meta[id].world_info];
@@ -150,6 +150,7 @@ test('opening a destination between queued chunks keeps the verified new binding
     await f.api.distribute(jobs[0], 'source', memory(0, 19));
     await f.open('A');
     await f.api.distribute(jobs[1], 'source', memory(20, 39));
+    assert.equal(f.meta.A.STMemoryBooks.highestMemoryProcessed, 39);
     assert.equal(Object.keys((await f.open('A')).entries).length, 2);
 });
 
@@ -180,4 +181,64 @@ test('splitting a shared book keeps the disabled report history and adds the new
     ]).sort((a, b) => a[1] - b[1]), [['A', 19, true], ['A', 39, false]]);
     assert.equal(f.books.source.entries[2].STMB_sidePromptHistory.chatId, 'C');
     assert.deepEqual(f.warnings, []);
+});
+
+
+test('queued results with unverified previous memories are never distributed', async () => {
+    const f = fixture();
+    const plan = await f.api.prepare(false);
+    const job = await plan(19);
+    await f.api.distribute(job, 'source', memory(0, 19), [{ chatId: 'C', range: { start: 140, end: 179 } }]);
+    await f.api.distribute(job, 'source', report(19), [{ chatId: 'Other', range: { start: 0, end: 1 } }]);
+    assert.deepEqual(f.books, {});
+});
+
+test('both kinds of catch-up share later previous-memory context only across matching history', async () => {
+    for (const entry of [memory(0, 19), report(19)]) {
+        const f = fixture();
+        const plan = await f.api.prepare(false);
+        const previous = [{ chatId: 'C', range: { start: 140, end: 179 } }];
+        const job = await plan(19, previous);
+        // F shared through 185 when prepared, then edited a message beyond the scene.
+        f.chats.F[170] = { mes: 'edited' };
+        await f.api.distribute(job, 'source', entry, previous);
+        assert.ok(await f.open('A'));
+        assert.ok(await f.open('E'));
+        for (const id of ['B', 'D', 'F']) {
+            assert.equal(await f.open(id), undefined);
+        }
+        assert.deepEqual(f.warnings, []);
+    }
+});
+
+test('active progress stays manual and does not write across a chat switch during save', async () => {
+    let switchDuringSave = false;
+    let saves = 0;
+    const f = fixture({
+        save(name, data) {
+            f.books[name] = structuredClone(data);
+            if (switchDuringSave && data.STMB_branchCatchup.owner === '["test.png","A"]') {
+                f.meta.unrelated.world_info = name;
+                f.switchTo('unrelated');
+            }
+        },
+        saveMeta() { saves++; },
+    });
+    const plan = await f.api.prepare(false);
+    const jobs = await Promise.all([19, 39, 59].map(end => plan(end)));
+    await f.api.distribute(jobs[0], 'source', memory(0, 19));
+    await f.open('A');
+    f.meta.A.STMemoryBooks.highestMemoryProcessedManuallySet = true;
+    await f.api.distribute(jobs[1], 'source', memory(20, 39));
+    assert.equal(f.meta.A.STMemoryBooks.highestMemoryProcessed, 19);
+    assert.equal(saves, 1);
+
+    f.meta.A.STMemoryBooks.highestMemoryProcessedManuallySet = false;
+    switchDuringSave = true;
+    await f.api.distribute(jobs[2], 'source', memory(40, 59));
+    assert.equal(f.meta.A.STMemoryBooks.highestMemoryProcessed, 19);
+    assert.equal(f.meta.unrelated.STMemoryBooks, undefined);
+    assert.equal(saves, 1);
+    await f.open('A');
+    assert.equal(f.meta.A.STMemoryBooks.highestMemoryProcessed, 59);
 });

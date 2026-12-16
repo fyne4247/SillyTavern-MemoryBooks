@@ -1193,7 +1193,9 @@ async function executeQueuedSidePromptJob(job, context) {
             },
         );
     });
-    if (payload.branchPlan) await distributeBranches(payload.branchPlan, lorebookName, saved.savedEntry);
+    if (payload.branchPlan) {
+        await distributeBranches(payload.branchPlan, lorebookName, saved.savedEntry, payload.promptParts?.prevSummaries);
+    }
     context.setResult({ lorebookName, title: payload.unifiedTitle });
 }
 
@@ -2535,7 +2537,7 @@ export async function runSidePromptCatchup(rawArgs = '', options = {}) {
                 throwIfStmbStopped(runEpoch);
                 // Compiling and preparing read the open chat; drop this run if another chat was opened meanwhile.
                 if (!stillOriginChat()) break;
-                const branchPlan = plan ? await plan(compiled.metadata.sceneEnd) : null;
+                const branchPlan = plan ? await plan(compiled.metadata.sceneEnd, prepared.promptParts?.prevSummaries) : null;
                 throwIfStmbStopped(runEpoch);
                 if (!stillOriginChat()) break;
                 const queuedJob = enqueueStmbJob(buildSidePromptJob({

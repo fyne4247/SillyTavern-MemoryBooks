@@ -8,6 +8,7 @@ import { simpleConfirmationTemplate, advancedOptionsTemplate, memoryPreviewTempl
 import { translate } from '../../../i18n.js';
 import { loadWorldInfo } from '../../../world-info.js';
 import { identifyMemoryEntries } from './addlore.js';
+import { getRollbackEntryRange } from './memoryRollback.js';
 import { resolveProfileIndex } from './profileSelection.js';
 import { getSceneMarkers } from './sceneManager.js';
 import { tr } from './i18nHelpers.js';
@@ -528,7 +529,9 @@ export async function fetchPreviousSummaries(count, settings, chat_metadata) {
         number: entry.number,
         title: entry.title,
         content: entry.content,
-        keywords: entry.keywords
+        keywords: entry.keywords,
+        chatId: entry.entry.STMB_chatId,
+        range: getRollbackEntryRange(entry.entry),
       })),
       actualCount: actualCount,
       requestedCount: count

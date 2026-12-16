@@ -11,6 +11,19 @@ const binding = (meta, manual) => manual ? meta.STMemoryBooks?.manualLorebook : 
 const checkpoints = entry => Object.keys(entry).filter(k => /^STMB_sp_.+_lastMsgId$/.test(k));
 const bookName = async (ref, file) => 'STMB Branch ' + (await prefix([{ mes: owner(ref, file) }], 0)).replace(':', '-').slice(0, 24);
 
+function getPreviousMemoryEnd(summaries = [], file) {
+    if (!Array.isArray(summaries)) return null;
+    let end = -1;
+    for (const summary of summaries) {
+        const { start, end: last } = summary?.range || {};
+        if (summary?.chatId !== file || !Number.isInteger(start) || !Number.isInteger(last) || start < 0 || last < start) {
+            return null;
+        }
+        end = Math.max(end, last);
+    }
+    return end;
+}
+
 function refreshSnapshot(entry, current) {
     if (current) entry.STMB_sidePromptRegeneration.writtenFingerprint =
         fingerprint(entry, { excludeSidePromptSnapshot: true });
@@ -129,6 +142,21 @@ export function createBranchCatchup(io) {
         return { meta: records[0].chat_metadata, messages: records.slice(1) };
     }
 
+    async function withPreviousMemories(plan, summaries) {
+        if (!plan) return plan;
+        const previousEnd = getPreviousMemoryEnd(summaries, plan.ref.fileName);
+        if (previousEnd === null) return null;
+        if (previousEnd === -1) return plan;
+        const currentRef = io.ref();
+        if (currentRef.type !== 'character' || owner(currentRef, currentRef.fileName) !== owner(plan.ref, plan.ref.fileName)) return null;
+
+        const messages = io.messages();
+        const contextEnd = Math.max(plan.end, previousEnd);
+        const [sceneHash, contextHash] = await Promise.all([prefix(messages, plan.end), prefix(messages, contextEnd)]);
+        if (sceneHash !== plan.hash || !contextHash) return null;
+        return { ...plan, contextEnd, contextHash };
+    }
+
     async function prepare(manual) {
         const ref = io.ref();
         if (ref.type !== 'character' || !ref.avatarUrl || !ref.fileName || io.locked()) throw new Error('STMB branches: unsupported chat or locked book');
@@ -158,23 +186,23 @@ export function createBranchCatchup(io) {
             const bound = binding(other.meta, manual);
             targets.push({ file, shared, sharedHash: bound ? await prefix(messages, shared - 1) : null, bound, sharedBook: (uses.get(bound) || 0) > 1 });
         }
-        return async end => {
+        return async (end, summaries) => {
             const hash = await prefix(messages, end);
             if (!hash || hash !== await prefix(io.messages(), end) ||
                 owner(ref, ref.fileName) !== owner(io.ref(), io.ref().fileName)) throw new Error('STMB branches: chat changed');
-            return { ref, manual, targets: targets.filter(target => target.shared > end), end, hash };
+            return withPreviousMemories({ ref, manual, targets: targets.filter(target => target.shared > end), end, hash }, summaries);
         };
     }
 
     async function copy(plan, { file, bound, sharedBook, shared, sharedHash }, source) {
-        const { ref, manual, end, hash } = plan;
-        if (sharedBook && bound !== plan.source) return;
+        const { ref, manual, end, contextEnd, contextHash } = plan;
+        if (shared <= contextEnd || (sharedBook && bound !== plan.source)) return;
         const generated = await bookName(ref, file);
         const name = bound && bound !== plan.source ? bound : generated;
         if (name === plan.source) return;
         await io.lane(name, async () => {
             const fresh = await read(ref, file);
-            if (!fresh || await prefix(fresh.messages, end) !== hash) return;
+            if (!fresh || await prefix(fresh.messages, contextEnd) !== contextHash) return;
             const actual = binding(fresh.meta, manual);
             if (actual !== bound && (actual !== generated || name !== generated)) return;
             if (fresh.meta.STMemoryBooks?.narratorMode?.enabled) return;
@@ -195,7 +223,7 @@ export function createBranchCatchup(io) {
                 if (!state && (name === generated || !ids.length)) return;
             }
             let seed = { data: book, reports: {} };
-            let coverage = { end, hash };
+            let coverage = { end: contextEnd, hash: contextHash };
             if (!exists && bound === plan.source) {
                 if (!sharedHash || await prefix(fresh.messages, shared - 1) !== sharedHash) return;
                 seed = await inheritBook(await io.load(bound), plan, file, name, source, shared - 1);
@@ -206,23 +234,32 @@ export function createBranchCatchup(io) {
             if (!staged) return;
             const { data, entry } = staged;
             const mark = data[marker] ||= { owner: owner(ref, file), manual, ...coverage, inherited: bound || '', reports: seed.reports };
-            if (end > mark.end) Object.assign(mark, { end, hash });
+            if (contextEnd > mark.end) Object.assign(mark, { end: contextEnd, hash: contextHash });
             if (!isRollbackBaseMemory(source)) {
                 mark.reports[entry.uid] = await digest(entry);
             }
             await io.save(name, data);
             if (!exists) await io.refresh();
+            if (isRollbackBaseMemory(source)) {
+                const meta = io.meta();
+                if (binding(meta, manual) === name) await reconcileActiveBook(meta, name, file, name, manual, data);
+            }
         });
     }
 
-    async function distribute(plan, sourceName, source) {
+    async function distribute(plan, sourceName, source, summaries) {
         if (!plan?.hash || !source || !sourceName) return;
+        const previousEnd = getPreviousMemoryEnd(summaries, plan.ref.fileName);
+        if (previousEnd === null) return;
+        const contextEnd = Math.max(plan.end, previousEnd);
+        const contextHash = contextEnd === plan.end ? plan.hash : plan.contextEnd === contextEnd && plan.contextHash;
+        if (!contextHash) return;
         if (!isRollbackBaseMemory(source) && (!safePrior(source, plan.end) ||
             (Object.hasOwn(plan, 'priorEnd') && (!Number.isInteger(plan.priorEnd) || plan.priorEnd > plan.end)))) return;
         source = structuredClone(source);
         for (const target of plan.targets) {
             try {
-                await copy({ ...plan, source: sourceName }, target, source);
+                await copy({ ...plan, source: sourceName, contextEnd, contextHash }, target, source);
             } catch (error) {
                 io.warn(error);
             }
@@ -240,11 +277,20 @@ export function createBranchCatchup(io) {
             (await io.load(bound))?.[marker]?.owner === owner(ref, file) ? bound : generated;
         if (!name || !io.names().includes(name)) return;
         const book = await io.load(name);
-        const state = book?.[marker];
-        if (!state || state.owner !== owner(ref, file) || state.manual !== manual ||
-            (bound && bound !== name && bound !== state.inherited) ||
-            await prefix(io.messages(), state.end) !== state.hash) return;
-        if (io.locked() || meta !== io.meta() || binding(meta, manual) !== bound || owner(io.ref(), io.ref().fileName) !== state.owner) return;
+        if (book?.[marker]?.owner !== owner(ref, file)) return;
+        await reconcileActiveBook(meta, bound, file, name, manual, book);
+    }
+
+    async function reconcileActiveBook(meta, bound, file, name, manual, book) {
+        const state = book[marker];
+        const isCurrent = () => {
+            const ref = io.ref();
+            return ref.type === 'character' && owner(ref, ref.fileName) === state.owner &&
+                meta === io.meta() && binding(meta, manual) === bound && !io.locked() &&
+                (!io.manual || io.manual() === manual);
+        };
+        if (state.manual !== manual || (bound && bound !== name && bound !== state.inherited) || !isCurrent() ||
+            await prefix(io.messages(), state.end) !== state.hash || !isCurrent()) return;
         const stmb = meta.STMemoryBooks ||= {};
         if (manual) stmb.manualLorebook = name;
         else meta.world_info = name;
@@ -259,5 +305,5 @@ export function createBranchCatchup(io) {
         } else if (bound === name) return;
         await io.saveMeta();
     }
-    return { prepare, distribute, attach };
+    return { prepare, withPreviousMemories, distribute, attach };
 }

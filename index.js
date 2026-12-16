@@ -561,6 +561,7 @@ const branchCatchup = createBranchCatchup({
   ref: getCurrentStmbChatRef,
   messages: () => chat,
   meta: () => chat_metadata,
+  manual: manualCatchup,
   locked: () => getCurrentMemoryBooksContext()?.isNarratorMode ||
     (manualCatchup() && getCurrentManualLorebookResolution({ settings: initializeSettings() }).source === "character-lock"),
   names: () => world_names || [],
@@ -5687,6 +5688,9 @@ async function executeMemoryGeneration(
 
     // Add context and get stats (no intermediate toast)
     compiledScene.previousSummariesContext = previousMemories;
+    const branchPlan = generationRetryState.branchPlan
+      ? await branchCatchup.withPreviousMemories(generationRetryState.branchPlan, previousMemories)
+      : null;
     sceneStats = await getSceneStats(compiledScene);
     const actualTokens = sceneStats?.estimatedTokens;
 
@@ -5848,9 +5852,9 @@ async function executeMemoryGeneration(
       throw new Error(addResult.error || "Failed to add memory to lorebook");
     }
 
-    if (generationRetryState.branchPlan) {
-      await branchCatchup.distribute(generationRetryState.branchPlan, addResult.lorebookName,
-        lorebookValidation.data.entries[addResult.entryId]);
+    if (branchPlan) {
+      await branchCatchup.distribute(branchPlan, addResult.lorebookName,
+        lorebookValidation.data.entries[addResult.entryId], previousMemories);
     }
 
     // Run side prompts that are enabled to run with memories
@@ -6465,11 +6469,12 @@ async function executeQueuedMemoryJob(job, jobContext) {
   }
 
   jobContext.setState("generating", { detail: profileSettings.name ? translate("Profile", "STMemoryBooks_Profile") + ": " + profileSettings.name : "Memory" });
-  const memoryResult = await jobContext.request(signal => createMemory(compiledScene, profileSettings, {
+  const memoryResult = await createMemory(compiledScene, profileSettings, {
     tokenWarningThreshold: payload.tokenThreshold,
     chatKey: job.chatKey,
-    signal,
-  }));
+    request: work => jobContext.request(work),
+    check: () => jobContext.throwIfCancelled(),
+  });
   jobContext.throwIfCancelled();
 
   let finalMemoryResult = memoryResult;
@@ -6597,7 +6602,8 @@ async function executeQueuedMemoryJob(job, jobContext) {
   payload.resumeSavedMemory = true;
   payload.retryMemoryResult = deepClone(job.result);
   if (payload.branchPlan) {
-    await branchCatchup.distribute(payload.branchPlan, lorebookName, latestLorebookData.entries[addResult.entryId]);
+    await branchCatchup.distribute(payload.branchPlan, lorebookName, latestLorebookData.entries[addResult.entryId],
+      compiledScene.previousSummariesContext);
   }
   const progressResult = await updateHighestMemoryProcessedForChatRef(job.chatRef, sceneData.sceneEnd, {
     jobId: job.id,
@@ -7270,8 +7276,10 @@ async function initiateMemoryCreation(selectedProfileIndex = null, branchPlan = 
       if (!job) {
         return false;
       }
+      if (branchPlan) {
+        job.payload.branchPlan = await branchCatchup.withPreviousMemories(branchPlan, job.payload.compiledScene.previousSummariesContext);
+      }
       if (guardPendingProgress(job.chatKey)) return false;
-      if (branchPlan) job.payload.branchPlan = branchPlan;
       enqueueStmbJob(job);
       toastr.info(
         translate("Memory job queued.", "STMemoryBooks_Jobs_MemoryQueued"),
