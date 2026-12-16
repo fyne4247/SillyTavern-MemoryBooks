@@ -7,6 +7,7 @@ import { getStreamingReply, oai_settings, ZAI_ENDPOINT } from '../../../openai.j
 import EventSourceStream from '../../../sse-stream.js';
 import { runRegexScript, getRegexScripts } from '../../../extensions/regex/engine.js';
 import { groups } from '../../../group-chats.js';
+import { autoCompactOutput, getStmbChatKey } from './stmbJobs.js';
 import { extension_settings, getContext } from '../../../extensions.js';
 import { translate } from '../../../i18n.js';
 import dirtyJson from 'dirty-json';
@@ -1190,8 +1191,7 @@ export function assertProviderDidNotTruncate(providerResponse, rawText) {
  * @returns {Promise<Object>} The structured memory result from JSON parsing
  * @throws {AIResponseError} If the AI generation fails or doesn't return valid JSON
  */
-async function generateMemoryWithAI(promptString, profile, options = {}) {
-    const signal = options?.signal || null;
+async function generateMemoryWithAI(promptString, profile, signal) {
     const characterDataReady = await waitForCharacterData({ signal });
     if (!characterDataReady) {
         if (signal?.aborted) {
@@ -1278,7 +1278,14 @@ async function generateMemoryWithAI(promptString, profile, options = {}) {
             content: jsonResult.content || jsonResult.summary || jsonResult.memory_content || '',
             title: jsonResult.title || 'Memory',
             keywords: jsonResult.keywords || [],
-            profile: profile
+            profile,
+            async compact(prompt, compactionSignal) {
+                const { full, text } = await sendRawCompletionRequest({
+                    ...requestOptions, jsonSchema: null, prompt, signal: compactionSignal,
+                });
+                assertProviderDidNotTruncate(full, text);
+                return text;
+            },
         };
     } catch (error) {
         if (isStmbStopError(error)) throw error;
@@ -1310,6 +1317,8 @@ async function generateMemoryWithAI(promptString, profile, options = {}) {
  * @param {Object} profile - The user-selected memory generation profile from settings
  * @param {Object} options - Additional generation options
  * @param {number} options.tokenWarningThreshold - Token threshold for warnings (default: 30000)
+ * @param {Function} [options.request] - Runs each model request with its own signal and deadline.
+ * @param {Function} [options.check] - Throws if the generation job was canceled.
  * @returns {Promise<Object>} The generated memory result, ready for lorebook insertion
  * @throws {TokenWarningError} If the estimated token count exceeds the warning threshold
  * @throws {InvalidProfileError} If the provided profile is incomplete
@@ -1332,7 +1341,17 @@ export async function createMemory(compiledScene, profile, options = {}) {
             );
         }
         
-        const response = await generateMemoryWithAI(promptString, profile, { signal: options?.signal || null });
+        const signal = options.signal || null;
+        const request = options.request || (work => work(signal));
+        const check = options.check || (() => { if (signal?.aborted) throw new StmbCancelledError(); });
+        const chatKey = options.chatKey || getStmbChatKey();
+        check();
+        const response = await request(requestSignal => generateMemoryWithAI(promptString, profile, requestSignal));
+        check();
+        response.content = await autoCompactOutput({
+            type: 'memory', chatKey, original: response.content, check,
+            generate: prompt => request(requestSignal => response.compact(prompt, requestSignal)),
+        });
         const processedMemory = processJsonResult(response, compiledScene);
 
         const memoryResult = {

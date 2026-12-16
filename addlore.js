@@ -28,7 +28,7 @@ import { fingerprintRollbackEntry } from './memoryRollback.js';
 const MODULE_NAME = 'STMemoryBooks-AddLore';
 
 /** Save a staged side-prompt update and publish it only after SillyTavern accepts it. */
-async function saveSidePromptLorebookChecked(name, data) {
+export async function saveSidePromptLorebookChecked(name, data) {
     const response = await fetch('/api/worldinfo/edit', {
         method: 'POST', headers: getRequestHeaders(), body: JSON.stringify({ name, data }),
     });
@@ -1529,5 +1529,5 @@ export async function upsertLorebookEntryByTitle(lorebookName, lorebookData, tit
         await Promise.resolve(reloadEditor(lorebookName));
     }
 
-    return { uid: entry.uid, created };
+    return { uid: entry.uid, created, savedEntry: entry };
 }

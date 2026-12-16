@@ -560,6 +560,21 @@ Use catch-up for broad conversion. Manual scene boundaries remain better when li
 
 ---
 
+### 8.8 Share complete catch-up results with branches
+
+```text
+/stmb-catchup branches=true interval=20 start=0 end=236
+/sideprompt-catchup branches=true
+```
+
+Omitting `branches` keeps catch-up in the current chat. Enabling it reads the character’s other chats and copies newly saved results into independent books without extra model calls. TimelinesPlus is optional. Only single-character chats with an unlocked primary book are supported. Group chats, Narrator Mode and character locks are excluded.
+
+The messages must match from the beginning through the end of the saved range, including speaker, text, timestamps and swipe identity. A greeting alone needs an explicit branch link. Imports with different timestamps or offsets may be skipped. If message 112 is the first difference, a 20-message interval shares the first 100 messages. The branch processes 101–120 itself. Message IDs in the commands start at zero.
+
+Open the destination chat to bind its new book and advance its memory boundary through contiguous ranges. A manually set boundary stays in place. Catch-up leaves overlapping memories, independently edited reports and books with uncertain ownership alone. A failed branch write does not undo the source result. Check a branch before resuming there. This option copies new catch-up results only. It does not backfill the unique continuation of another branch.
+
+---
+
 ## 9. Token Saving, Hidden Messages, and the Memory Boundary
 
 ### 9.1 Hiding is not deleting
@@ -2045,9 +2060,14 @@ A Side Prompt that already has runs queued, running, or paused is skipped, and t
 
 Each Side Prompt and each group of other jobs sharing a title appear as one collapsible card with run counts by status and the run in progress, or the next queued run. **Show runs** lists each run; **Cancel waiting** cancels the group's queued and paused runs and leaves a running one alone. Runs that need attention (Needs Review, failed, blocked, or the run that paused a lane) keep their own card so their buttons stay visible.
 
-### Queue settings and automatic compaction
+### Auto-Compact Settings
 
-**Queue settings** in the Jobs drawer controls global defaults. **Compaction** on a Side Prompt card overrides those defaults for that template across chats. Clear the Default checkbox to customize it. Automatic compaction is off initially. Enabling it permits one extra model request per oversized queued Side Prompt response using that run's connection. The extra request can incur provider charges.
+Open **Magic Wand → Memory Books → Settings → Auto-Compact Settings**, next to **Compaction**. Use Compaction to shorten an existing entry manually.
+
+- **All side prompts** sets the shared limits. Each prompt displays its effective values. Change any checkbox or limit to customize just that prompt across chats. **Use shared settings** restores inheritance. Cancel discards all unsaved changes.
+- Existing rules marked **Queued runs only** keep their previous scope until edited. Editing a rule applies it to individual, batch and direct side-prompt runs. Memory Assistance uses a separate structured output and is excluded.
+- Scene memories, each summary tier from Arc through Epic, and Topical Clips (including combined drafts) have independent switches. They start off. Only generated text is compacted, before review. Titles, keywords and links stay intact.
+- Each oversized output can make one additional request on the same connection, which can incur provider charges. The timeout at the bottom applies to queued requests.
 
 The extension measures the returned text before preview and save. A zero word setting reads the instruction "Absolute ceiling for the entire report: 1500 words." with your number substituted. Without that instruction, zero disables the word check. Token estimates use four characters per token, as in manual compaction. Zero disables that check. Either exceeded limit triggers compaction. Other trackers can continue within the configured concurrency limit.
 
