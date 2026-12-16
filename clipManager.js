@@ -21,7 +21,7 @@ import { getEntryByTitle, isMemoryEntry, normalizeLorebookEntrySettings } from '
 import { validateLorebookRequirement } from './lorebookValidation.js';
 import { getHighestMemoryProcessed, getSceneMarkers } from './sceneManager.js';
 import { isSidePromptEntryTitle } from './sidePrompts.js';
-import { applySelectedRegex, requestCompletion } from './stmemory.js';
+import { applySelectedRegex, assertProviderDidNotTruncate, requestCompletion } from './stmemory.js';
 import { compileScene, createSceneRequest, toReadableText } from './chatcompile.js';
 import { validateChatSelection } from './chatSelection.js';
 import { showChatMessagePicker } from './chatMessagePicker.js';
@@ -1807,7 +1807,11 @@ async function requestTopicalClipDraft(prompt, profileIndex, hasMessageSource = 
     return autoCompactOutput({
         original: draft, type: 'topic', chatKey,
         check: () => { if (getStmbChatKey() !== chatKey) throw new Error('STMemoryBooks: Chat changed'); },
-        generate: async prompt => (await requestCompletion({ ...request, prompt })).text,
+        generate: async prompt => {
+            const { full, text } = await requestCompletion({ ...request, prompt });
+            assertProviderDidNotTruncate(full, text);
+            return text;
+        },
     });
 }
 

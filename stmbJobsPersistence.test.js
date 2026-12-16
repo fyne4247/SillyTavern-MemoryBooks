@@ -9,14 +9,15 @@ import * as compaction from './queueCompaction.js';
 import * as lanePolicy from './sidePromptLanePolicy.js';
 import * as retryPolicy from './stmbJobRetryPolicy.js';
 import * as queuePolicy from './stmbJobQueuePolicy.js';
+import { getSourceTierForTarget, getSummaryTierLabel, getSummaryTypeKey } from './summaryTiers.js';
 
 /** A jobs module with an in-memory localforage, owning the saved queue like the only open tab. */
-function jobsHarness(saved, { localStorage } = {}) {
+function jobsHarness(saved, { localStorage, logger = console } = {}) {
     const source = readFileSync(new URL('./stmbJobs.js', import.meta.url), 'utf8')
         .replace(/^import[\s\S]*?;\r?\n/gm, '').replace(/^export /gm, '');
     const deps = {
         ...compaction, ...lanePolicy, ...retryPolicy, ...queuePolicy,
-        POPUP_RESULT: { CUSTOM1: 1001 }, structuredClone, console, setTimeout, clearTimeout, AbortController, DOMException,
+        POPUP_RESULT: { CUSTOM1: 1001 }, structuredClone, console: logger, setTimeout, clearTimeout, AbortController, DOMException,
         escapeHtml: String, tr: (_, fallback, args) => fallback.replace('{{count}}', args?.count),
         translate: fallback => fallback,
         createViewSort: () => ({ field: null, direction: 1, order: rows => rows, reset() {} }),
@@ -402,4 +403,72 @@ test('auto-compaction lives outside Jobs and archives each independent output be
     assert.equal(await api.autoCompactOutput({ ...args, tpl, additionalRun: true }), 'one two');
     assert.equal(calls, 2);
     assert.equal(saved.size, 2);
+});
+
+test('summary and topical-clip compaction keep the complete original when the provider truncates', async t => {
+    const original = 'First fact and second fact.';
+    const shortened = 'Both facts.';
+    const providerResponses = [
+        { full: { choices: [{ finish_reason: 'length' }] }, error: 'PROVIDER_TRUNCATION' },
+        { full: { truncated: true }, error: 'PROVIDER_TRUNCATION_FLAG' },
+        { full: { choices: [{ finish_reason: 'stop' }] }, error: null },
+    ];
+    const load = (file, name, deps) => {
+        const source = readFileSync(new URL(file, import.meta.url), 'utf8')
+            .replace(/^import[\s\S]*?;\r?\n/gm, '')
+            .replace(/^export\s+\{[\s\S]*?\}\s+from[^;]*;\r?\n/gm, '')
+            .replace(/^[ \t]*export /gm, '');
+        return vm.runInNewContext(`${source}\n${name}`, deps);
+    };
+    const logger = { debug() {}, info() {}, warn() {} };
+    const assertProviderDidNotTruncate = load('./stmemory.js', 'assertProviderDidNotTruncate', { window: {}, console: logger });
+
+    for (const type of ['arc', 'topic']) {
+        await t.test(type, async () => {
+            for (const { full, error } of providerResponses) {
+                const saved = new Map();
+                const warnings = [];
+                const { autoCompactOutput, getStmbModuleSettings } = jobsHarness(saved, {
+                    logger: { warn: (_module, warning) => warnings.push(warning.code) },
+                });
+                getStmbModuleSettings().queueOverrides = { ['type:' + type]: { enabled: true, words: 2 } };
+                const requests = [];
+                const request = async ({ prompt }) => {
+                    requests.push(prompt);
+                    if (requests.length > 1) {
+                        assert.deepEqual([...saved.values()], [original]);
+                        return { full, text: shortened };
+                    }
+                    return { text: type === 'arc'
+                        ? JSON.stringify({ summaries: [{ title: 'Arc', summary: original }], unassigned_items: [] })
+                        : original };
+                };
+                const deps = { autoCompactOutput, assertProviderDidNotTruncate, getStmbChatKey: () => 'A', console: logger };
+                let result;
+                if (type === 'arc') {
+                    const run = load('./arcanalysis.js', 'runSummaryAnalysisSequential', {
+                        ...deps, sendRawCompletionRequest: request, extension_settings: {},
+                        createStmbInFlightTask: () => ({ throwIfStopped() {}, finish() {} }),
+                        throwIfStmbStopped() {}, estimateTokens: async () => ({ total: 100 }),
+                        CONSOLIDATION_REGENERATION_PRESET_KEY: 'regeneration',
+                        getSourceTierForTarget, getSummaryTierLabel, getSummaryTypeKey,
+                        tr: (_key, fallback) => fallback, translate: value => value,
+                    });
+                    const response = await run([{ uid: 1, content: 'Memory' }],
+                        { promptText: 'Summarize', presetKey: 'arc_default' }, { api: 'test', model: 'test' });
+                    result = response.summaryCandidates[0].summary;
+                } else {
+                    const run = load('./clipManager.js', 'requestTopicalClipDraft', {
+                        ...deps, requestCompletion: request, extension_settings: {}, oai_settings: {},
+                        getCurrentApiInfo: () => ({ completionSource: 'test' }),
+                        getUIModelSettings: () => ({ model: 'test' }), normalizeCompletionSource: value => value,
+                    });
+                    result = await run('Draft a clip', 0, false, 'A');
+                }
+                assert.equal(requests.length, 2, type);
+                assert.equal(result, error ? original : shortened, type);
+                assert.deepEqual(warnings, error ? [error] : [], type);
+            }
+        });
+    }
 });

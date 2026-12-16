@@ -11,7 +11,7 @@ import {
   getStmbStopEpoch,
   throwIfStmbStopped,
 } from "./utils.js";
-import { sendRawCompletionRequest } from "./stmemory.js";
+import { assertProviderDidNotTruncate, sendRawCompletionRequest } from "./stmemory.js";
 import { getDefaultArcPrompt } from "./templatesArcPrompts.js";
 import * as ArcPrompts from "./arcAnalysisPromptManager.js";
 import {
@@ -1056,9 +1056,13 @@ export async function runSummaryAnalysisSequential(
       const summary = await autoCompactOutput({
         original: aobj.summary, type: getSummaryTypeKey(targetTier), chatKey,
         check: () => { parentTask.throwIfStopped(); options.check?.(); },
-        generate: async prompt => (await sendRawCompletionRequest({
-          ...conn, extra, prompt, signal: parentTask.signal, temperature: conn.temperature ?? 0.2,
-        })).text,
+        generate: async prompt => {
+          const { full, text } = await sendRawCompletionRequest({
+            ...conn, extra, prompt, signal: parentTask.signal, temperature: conn.temperature ?? 0.2,
+          });
+          assertProviderDidNotTruncate(full, text);
+          return text;
+        },
       });
       acceptedSummaries.push({
         order: pass * 10 + i, // stable ordering when multiple arcs in a pass
