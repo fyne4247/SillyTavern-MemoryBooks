@@ -39,9 +39,11 @@ async function inheritBook(original, plan, file, name, source, sharedEnd) {
         copyNameBySource: new Map([[plan.source, name]]),
     });
     const reports = {};
+    let hasIncomingEntry = false;
     for (const [id, entry] of Object.entries(data.entries)) {
         // The incoming result is staged below with normal collision checks.
         if (String(source.uid) === id && fingerprint(original.entries[id]) === fingerprint(source)) {
+            hasIncomingEntry = true;
             delete data.entries[id];
             continue;
         }
@@ -59,12 +61,12 @@ async function inheritBook(original, plan, file, name, source, sharedEnd) {
             return;
         }
     }
-    return { data, reports };
+    return { data, reports, hasIncomingEntry };
 }
 
 // Stage on a detached copy. Never overwrite an independent tracker or overlap a local memory.
-async function stageBranchEntry(book, source, plan, file, name, end) {
-    const data = structuredClone(book);
+async function stageBranchEntry(seed, source, plan, file, name, end) {
+    const data = structuredClone(seed.data);
     const entries = Object.values(data.entries);
     const from = plan.ref.fileName;
     const entry = cloneLorebookForBranch({ entries: { 0: source } }, {
@@ -91,11 +93,15 @@ async function stageBranchEntry(book, source, plan, file, name, end) {
             getSidePromptHistoryStreamKey(old.STMB_sidePromptHistory) === stream);
         if (related.some(old => Number(old[key]) >= end)) return;
         const active = related.filter(old => !old.disable);
-        if (related.length && active.length !== 1) return;
+        // Appending a version on the source disables its earlier reports before
+        // the first fork. Accept that history only if we removed the saved current
+        // version from this seed and are about to stage that exact version.
+        if (related.length && active.length !== 1 && !(active.length === 0 && seed.hasIncomingEntry && !entry.disable)) return;
         const old = active[0];
         if (old) {
             // Only advance a copied stream while its last report is untouched.
-            if (data[marker]?.reports?.[old.uid] !== await digest(old)) return;
+            const lastDigest = data[marker]?.reports?.[old.uid] ?? seed.reports[old.uid];
+            if (lastDigest !== await digest(old)) return;
             if (stream && entry.STMB_sidePromptHistory.sequence > old.STMB_sidePromptHistory.sequence) {
                 const valid = snapshotCurrent(old);
                 old.disable = true;
@@ -196,7 +202,7 @@ export function createBranchCatchup(io) {
                 if (!seed) return;
                 coverage = { end: shared - 1, hash: sharedHash };
             }
-            const staged = await stageBranchEntry(seed.data, source, plan, file, name, end);
+            const staged = await stageBranchEntry(seed, source, plan, file, name, end);
             if (!staged) return;
             const { data, entry } = staged;
             const mark = data[marker] ||= { owner: owner(ref, file), manual, ...coverage, inherited: bound || '', reports: seed.reports };

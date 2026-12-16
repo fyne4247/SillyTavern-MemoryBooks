@@ -163,3 +163,21 @@ test('an early run cannot share later prior content or a later rollback snapshot
     } });
     assert.deepEqual(f.books, {});
 });
+
+test('splitting a shared book keeps the disabled report history and adds the new version', async () => {
+    const f = fixture();
+    f.meta.C.world_info = f.meta.A.world_info = 'source';
+    const prior = { ...report(19), uid: 2, disable: true };
+    const incoming = { ...report(39, 2), disable: false };
+    f.books.source = { entries: { 2: prior, 3: incoming } };
+    const plan = await f.api.prepare(false);
+
+    await f.api.distribute(await plan(39), 'source', incoming);
+
+    const book = await f.open('A');
+    assert.deepEqual(Object.values(book.entries).map(entry => [
+        entry.STMB_sidePromptHistory.chatId, entry.STMB_sp_test_lastMsgId, entry.disable,
+    ]).sort((a, b) => a[1] - b[1]), [['A', 19, true], ['A', 39, false]]);
+    assert.equal(f.books.source.entries[2].STMB_sidePromptHistory.chatId, 'C');
+    assert.deepEqual(f.warnings, []);
+});
