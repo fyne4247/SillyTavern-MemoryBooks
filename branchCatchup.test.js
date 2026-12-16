@@ -2,6 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createBranchCatchup } from './branchCatchup.js';
+import { fingerprintRollbackEntry } from './memoryRollback.js';
 
 function fixture(overrides = {}) {
     const fork = (base, n, length, label) => [...base.slice(0, n),
@@ -349,4 +350,96 @@ test('an open chat’s unsaved clear wins over its old saved binding', async () 
 
     assert.equal(f.meta.A.world_info, undefined);
     assert.deepEqual(f.books[savedA.world_info], oldBook);
+});
+
+function withReportSnapshot(entry, priorContent = '') {
+    return {
+        ...entry,
+        STMB_sidePromptRegeneration: {
+            version: 2, chatId: 'C', sceneStart: 0, sceneEnd: entry.STMB_sp_test_lastMsgId,
+            priorEntryExisted: false, priorEntryState: null, priorContent,
+            writtenFingerprint: fingerprintRollbackEntry(entry, { excludeSidePromptSnapshot: true }),
+        },
+    };
+}
+
+test('memory-first inheritance restores the latest shared report and leaves it eligible for side-prompt catch-up', async () => {
+    const f = fixture();
+    f.meta.C.world_info = f.meta.A.world_info = f.meta.F.world_info = 'source';
+    const first = { ...report(19), uid: 1, disable: true };
+    const latest = withReportSnapshot({ ...report(39, 2), uid: 2, disable: true });
+    // The version was adopted into history while it still used a legacy checkpoint.
+    delete latest.STMB_sp_test_lastMsgId;
+    latest.STMB_tracker_lastMsgId = 39;
+    latest.STMB_sidePromptRegeneration.writtenFingerprint = fingerprintRollbackEntry(latest, { excludeSidePromptSnapshot: true });
+    const future = withReportSnapshot({ ...report(219, 3), uid: 3, disable: false }, latest.content);
+    const original = { entries: { 1: first, 2: latest, 3: future } };
+    f.books.source = structuredClone(original);
+    const plan = await f.api.prepare(false);
+    const [memoryPlan, reportPlan] = await Promise.all([plan(19), plan(59)]);
+
+    await f.api.distribute(memoryPlan, 'source', memory(0, 19));
+    const book = await f.open('A');
+    assert.equal(book.entries[1].disable, true);
+    assert.equal(book.entries[2].disable, false);
+    assert.equal(book.entries[3], undefined);
+    const restored = book.entries[2];
+    assert.equal(restored.STMB_sidePromptRegeneration.chatId, 'A');
+    assert.equal(restored.STMB_sidePromptRegeneration.writtenFingerprint,
+        fingerprintRollbackEntry(restored, { excludeSidePromptSnapshot: true }));
+
+    const edited = await f.open('F');
+    edited.entries[2].content = 'Hand-edited branch report';
+    await f.api.distribute(reportPlan, 'source', { ...report(59, 4), uid: 4, disable: false });
+    const editedAfter = await f.open('F');
+    assert.equal(editedAfter.entries[2].content, 'Hand-edited branch report');
+    assert.equal(editedAfter.entries[2].disable, false);
+    assert.equal(Object.values(editedAfter.entries).filter(entry => entry.STMB_sidePromptHistory && !entry.disable).length, 1);
+    const updated = await f.open('A');
+    const reports = Object.values(updated.entries).filter(entry => entry.STMB_sidePromptHistory);
+    assert.deepEqual(reports.filter(entry => !entry.disable).map(entry => entry.STMB_sp_test_lastMsgId), [59]);
+    assert.equal(updated.entries[2].disable, true);
+    assert.equal(updated.entries[2].STMB_sidePromptRegeneration.writtenFingerprint,
+        fingerprintRollbackEntry(updated.entries[2], { excludeSidePromptSnapshot: true }));
+    assert.deepEqual(f.books.source, original);
+});
+
+test('only an unambiguous dropped active successor reactivates inherited history', async () => {
+    const f = fixture();
+    f.meta.C.world_info = f.meta.A.world_info = 'source';
+    const version = (uid, end, sequence, stream, disable) => ({
+        ...report(end, sequence), uid, comment: stream + sequence + '-' + uid, disable,
+        STMB_sidePromptHistory: { ...report(end, sequence).STMB_sidePromptHistory, templateKey: stream },
+    });
+    const edited = withReportSnapshot(version(7, 19, 1, 'edited', true));
+    edited.content = 'Edited by hand';
+    const original = { entries: {
+        1: version(1, 19, 1, 'disabled', true),
+        2: version(2, 219, 2, 'disabled', true),
+        3: version(3, 19, 1, 'duplicate', true),
+        4: version(4, 39, 1, 'duplicate', true),
+        5: version(5, 219, 2, 'duplicate', false),
+        6: version(6, 19, 1, 'active', false),
+        7: edited,
+        8: version(8, 219, 2, 'edited', false),
+        10: version(10, 19, 1, 'bad-successor', true),
+        11: { ...version(11, 39, 2, 'bad-successor', false),
+            STMB_sidePromptRegeneration: { chatId: 'C', priorContent: 'Unverified' } },
+        12: version(12, 19, 1, 'retains-active', false),
+        13: version(13, 39, 2, 'retains-active', true),
+        14: version(14, 219, 3, 'retains-active', false),
+    } };
+    f.books.source = structuredClone(original);
+    const plan = await f.api.prepare(false);
+
+    await f.api.distribute(await plan(19), 'source', memory(0, 19));
+
+    const book = await f.open('A');
+    assert.deepEqual(Object.values(book.entries).filter(entry => entry.STMB_sidePromptHistory && !entry.disable)
+        .map(entry => entry.uid), [6, 12]);
+    assert.equal(book.entries[7].content, 'Edited by hand');
+    assert.equal(book.entries[7].disable, true);
+    assert.notEqual(book.entries[7].STMB_sidePromptRegeneration.writtenFingerprint,
+        fingerprintRollbackEntry(book.entries[7], { excludeSidePromptSnapshot: true }));
+    assert.deepEqual(f.books.source, original);
 });

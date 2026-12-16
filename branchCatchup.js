@@ -51,9 +51,15 @@ function checkpointIsShared(value, end) {
     return Number.isSafeInteger(index) && index >= 0 && index <= end;
 }
 
-function reportIsShared(entry, end) {
+function getReportCheckpointEnd(entry) {
     const values = reportCheckpointKeys(entry).map(key => entry[key]).filter(value => value != null);
-    return values.length > 0 && values.every(value => checkpointIsShared(value, end));
+    if (!values.length || !values.every(value => checkpointIsShared(value, Number.MAX_SAFE_INTEGER))) return null;
+    return Math.max(...values.map(Number));
+}
+
+function reportIsShared(entry, end) {
+    const last = getReportCheckpointEnd(entry);
+    return last !== null && last <= end;
 }
 
 function belongsToChat(entry, file) {
@@ -74,18 +80,46 @@ function safePrior(entry, end, file) {
         belongsToChat(prior, file) && reportIsShared(prior, end);
 }
 
+function restoreInheritedReportHeads(reports, file) {
+    const streams = new Map();
+    for (const report of reports) {
+        const history = report.entry.STMB_sidePromptHistory;
+        const key = history?.chatId === file && getSidePromptHistoryStreamKey(history);
+        if (!key) continue;
+        if (!streams.has(key)) streams.set(key, []);
+        streams.get(key).push({ ...report, sequence: history.sequence });
+    }
+    for (const versions of streams.values()) {
+        const sequences = versions.map(version => version.sequence);
+        if (sequences.some(sequence => !Number.isSafeInteger(sequence) || sequence < 1) ||
+            new Set(sequences).size !== sequences.length) continue;
+        versions.sort((a, b) => b.sequence - a.sequence);
+        const [latest, ...older] = versions;
+        // The source must have had exactly one active version, and it must
+        // be the newest version discarded because it goes past the fork.
+        if (!latest.beyondFork || latest.entry.disable || older.some(version => !version.entry.disable)) continue;
+        const restored = older.find(version => version.retained)?.entry;
+        if (!restored) continue;
+        const current = snapshotCurrent(restored);
+        if (restored.STMB_sidePromptRegeneration?.version === 2 && !current) continue;
+        restored.disable = false;
+        refreshSnapshot(restored, current);
+    }
+}
+
 async function inheritBook(original, plan, file, name, source, sharedEnd) {
     if (!original?.entries) return;
     const data = cloneLorebookForBranch(original, {
         parentChatId: plan.ref.fileName, branchChatId: file,
         copyNameBySource: new Map([[plan.source, name]]),
     });
-    const reports = {};
+    const inheritedReports = [];
     let hasIncomingEntry = false;
     for (const [id, entry] of Object.entries(data.entries)) {
         // The incoming result is staged below with normal collision checks.
         if (String(source.uid) === id && fingerprint(original.entries[id]) === fingerprint(source)) {
             hasIncomingEntry = true;
+            inheritedReports.push({ id, entry, retained: false, beyondFork: false });
             delete data.entries[id];
             continue;
         }
@@ -96,16 +130,21 @@ async function inheritBook(original, plan, file, name, source, sharedEnd) {
             if (range.end > sharedEnd) delete data.entries[id];
         } else if (reportCheckpointKeys(entry).length || entry.STMB_sidePromptHistory || entry.STMB_sidePromptRegeneration ||
             isSidePromptEntryTitle(entry.comment)) {
-            if (!reportIsShared(entry, sharedEnd) || !safePrior(original.entries[id], sharedEnd, plan.ref.fileName)) {
-                delete data.entries[id];
-            } else {
-                reports[id] = await digest(entry);
-            }
+            const last = getReportCheckpointEnd(entry);
+            const retained = last !== null && last <= sharedEnd && safePrior(original.entries[id], sharedEnd, plan.ref.fileName);
+            // A discarded successor may contain source-only prior text. Its own
+            // checkpoint is enough to identify the split; only retained reports carry text.
+            const beyondFork = last !== null && last > sharedEnd;
+            inheritedReports.push({ id, entry, retained, beyondFork });
+            if (!retained) delete data.entries[id];
         } else if (entry.stmbSummary || entry.stmbArc || entry.stmemorybooks || entry.STMB_chatId) {
             // Unverifiable coverage: leave the existing binding intact.
             return;
         }
     }
+    restoreInheritedReportHeads(inheritedReports, file);
+    const reports = Object.fromEntries(await Promise.all(inheritedReports
+        .filter(report => report.retained).map(async ({ id, entry }) => [id, await digest(entry)])));
     return { data, reports, hasIncomingEntry };
 }
 
@@ -134,9 +173,9 @@ async function stageBranchEntry(seed, source, plan, file, name, end) {
         const [key] = checkpoints(entry);
         if (!key || Number(entry[key]) !== end) return;
         const stream = getSidePromptHistoryStreamKey(entry.STMB_sidePromptHistory);
-        const related = entries.filter(old => Object.hasOwn(old, key) &&
-            getSidePromptHistoryStreamKey(old.STMB_sidePromptHistory) === stream);
-        if (related.some(old => Number(old[key]) >= end)) return;
+        const related = entries.filter(old => getSidePromptHistoryStreamKey(old.STMB_sidePromptHistory) === stream &&
+            (stream || Object.hasOwn(old, key)));
+        if (related.some(old => !reportIsShared(old, end - 1))) return;
         const active = related.filter(old => !old.disable);
         // Appending a version on the source disables its earlier reports before
         // the first fork. Accept that history only if we removed the saved current
