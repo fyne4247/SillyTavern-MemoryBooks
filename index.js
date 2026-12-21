@@ -63,7 +63,8 @@ import {
 } from "./addlore.js";
 import { autoCreateLorebook } from "./autocreate.js";
 import { createBranchCatchup } from "./branchCatchup.js";
-import { createBackfillRuntime } from "./branchBackfillRuntime.js";
+import { backfillChatsAtOnce, backfillMemoryRetries, createBackfillRuntime } from "./branchBackfillRuntime.js";
+import { isRetryableError } from "./memoryRetryPolicy.js";
 import { findStoredBookName } from "./storedLorebookLookup.js";
 import { backfillNotice, renderPausedBackfillRow, showBackfillPopup } from "./branchBackfillPopup.js";
 import { BACKFILL_RESUME_KEY, clearPausedBackfill, getPausedBackfill, readPausedBackfills } from "./branchBackfillResume.js";
@@ -790,6 +791,8 @@ const defaultSettings = {
     autoCreateLorebook: false,
     copyMemoryBooksOnBranch: true,
     backfillBindClosedChats: true,
+    backfillMemoryRetries: 2,
+    backfillChatsAtOnce: 3,
     autoAcceptGroupParticipants: false,
     characterAwareMemories: true,
     useSeparateGroupSidePrompts: true,
@@ -3091,6 +3094,8 @@ function validateSettings(settings) {
   if (typeof settings.moduleSettings.backfillBindClosedChats !== "boolean") {
     settings.moduleSettings.backfillBindClosedChats = true;
   }
+  settings.moduleSettings.backfillMemoryRetries = backfillMemoryRetries(settings.moduleSettings);
+  settings.moduleSettings.backfillChatsAtOnce = backfillChatsAtOnce(settings.moduleSettings);
   if (settings.moduleSettings.autoAcceptGroupParticipants === undefined) {
     settings.moduleSettings.autoAcceptGroupParticipants = false;
   }
@@ -5698,44 +5703,6 @@ async function handleLorebookEntryRegeneration(button) {
   }
 }
 
-/**
- * Determine if an error is retryable
- */
-function isRetryableError(error) {
-  // Respect structured recoverability for AIResponseError
-  if (error && error.name === "AIResponseError") {
-    if (typeof error.recoverable === "boolean") {
-      return error.recoverable;
-    }
-    // If code hints at truncation, treat as retryable
-    if (error.code && String(error.code).toUpperCase().includes("TRUNCATION")) {
-      return true;
-    }
-  }
-
-  // Don't retry these error types
-  const nonRetryableErrors = [
-    "TokenWarningError", // User needs to select smaller range
-    "InvalidProfileError", // Configuration issue
-  ];
-
-  if (nonRetryableErrors.includes(error?.name)) {
-    return false;
-  }
-
-  // Don't retry validation errors
-  if (
-    error?.message &&
-    (error.message.includes("Scene compilation failed") ||
-      error.message.includes("Invalid memory result") ||
-      error.message.includes("Invalid lorebook"))
-  ) {
-    return false;
-  }
-
-  // Retry AI response errors and network-related issues by default
-  return true;
-}
 
 /**
  * Execute the core memory generation process - now with retry logic and BULLETPROOF settings restoration
@@ -11566,6 +11533,8 @@ async function buildSettingsTemplateData({ includeSidePromptSets = false } = {})
       settings.moduleSettings.copyMemoryBooksOnBranch !== false,
     backfillBindClosedChats:
       settings.moduleSettings.backfillBindClosedChats !== false,
+    backfillMemoryRetries: backfillMemoryRetries(settings.moduleSettings),
+    backfillChatsAtOnce: backfillChatsAtOnce(settings.moduleSettings),
     lorebookNameTemplate:
       settings.moduleSettings.lorebookNameTemplate ||
       "LTM - {{char}} - {{chat}}",
@@ -12076,6 +12045,24 @@ function setupSettingsEventListeners(popupInstance = currentPopupInstance) {
       return;
     }
 
+    if (e.target.matches("#stmb-backfill-memory-retries")) {
+      const value = parseInt(e.target.value);
+      if (!isNaN(value) && value >= 0 && value <= 5) {
+        settings.moduleSettings.backfillMemoryRetries = value;
+        saveSettingsDebounced();
+      }
+      return;
+    }
+
+    if (e.target.matches("#stmb-backfill-chats-at-once")) {
+      const value = parseInt(e.target.value);
+      if (!isNaN(value) && value >= 1) {
+        settings.moduleSettings.backfillChatsAtOnce = value;
+        saveSettingsDebounced();
+      }
+      return;
+    }
+
     if (e.target.matches("#stmb-manual-mode-enabled")) {
       const isEnabling = e.target.checked;
 
@@ -12576,6 +12563,18 @@ function persistMainPopupSettings(popupElement) {
   const backfillBindClosedChats =
     popupElement.querySelector("#stmb-backfill-bind-closed-chats")?.checked ??
     (settings.moduleSettings.backfillBindClosedChats !== false);
+  const backfillMemoryRetriesValue = backfillMemoryRetries({
+    backfillMemoryRetries: readIntInput(
+      popupElement.querySelector("#stmb-backfill-memory-retries"),
+      backfillMemoryRetries(settings.moduleSettings),
+    ),
+  });
+  const backfillChatsAtOnceValue = backfillChatsAtOnce({
+    backfillChatsAtOnce: readIntInput(
+      popupElement.querySelector("#stmb-backfill-chats-at-once"),
+      backfillChatsAtOnce(settings.moduleSettings),
+    ),
+  });
   const autoHideMode =
     popupElement.querySelector("#stmb-auto-hide-mode")?.value ??
     getAutoHideMode(settings.moduleSettings);
@@ -12752,6 +12751,16 @@ function persistMainPopupSettings(popupElement) {
     (settings.moduleSettings.backfillBindClosedChats !== false)
   ) {
     settings.moduleSettings.backfillBindClosedChats = backfillBindClosedChats;
+    hasChanges = true;
+  }
+
+  if (backfillMemoryRetriesValue !== settings.moduleSettings.backfillMemoryRetries) {
+    settings.moduleSettings.backfillMemoryRetries = backfillMemoryRetriesValue;
+    hasChanges = true;
+  }
+
+  if (backfillChatsAtOnceValue !== settings.moduleSettings.backfillChatsAtOnce) {
+    settings.moduleSettings.backfillChatsAtOnce = backfillChatsAtOnceValue;
     hasChanges = true;
   }
 

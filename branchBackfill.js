@@ -17,6 +17,28 @@ const fileId = row => String(row?.file_name || '').replace(/\.jsonl$/i, '');
 const currentBook = (chat, manual) => branchBookBinding(chat.meta, manual);
 const failure = reason => Object.assign(new Error(reason), { backfillReason: reason });
 const rangeOrder = (a, b) => a.end - b.end || a.start - b.start;
+function deferred() {
+    let resolve;
+    const promise = new Promise(done => { resolve = done; });
+    return { promise, resolve };
+}
+// Runs at most limit tasks at a time, in the order they ask.
+function limiter(limit) {
+    let active = 0;
+    const waiting = [];
+    return async task => {
+        // A finished task hands its slot straight to the next one waiting.
+        if (active >= limit) await new Promise(next => waiting.push(next));
+        else active++;
+        try {
+            return await task();
+        } finally {
+            const next = waiting.shift();
+            if (next) next();
+            else active--;
+        }
+    };
+}
 
 // A new branch may still point at an ancestor's book or have no binding yet.
 // Never turn those temporary bindings into writes to the original book.
@@ -428,8 +450,9 @@ export function createBranchBackfill(io) {
         if (chat.source && !chat.exists) {
             const { parent, expected, name: inherited, donor } = chat.source;
             if (parent && !sameChat(parent, await io.read(ref, parent.file), manual)) throw failure('changed');
-            const source = await readBook(inherited, true);
-            // A donor's book may grow in the same run. Only the part copied from it must be unchanged.
+            // A donor's book may grow in the same run, even while this runs: read it between its saves.
+            const source = donor ? await io.lane(inherited, () => readBook(inherited, true)) : await readBook(inherited, true);
+            // Only the part copied from a donor's book must be unchanged.
             const current = donor
                 ? (await inheritBranchBook(source, { source: inherited, ref: parent.ref }, file, donor.generated, null, chat.sharedEnd))?.data
                 : source;
@@ -510,7 +533,16 @@ export function createBranchBackfill(io) {
         });
     }
 
-    // control.paused() stops between jobs; control.onJobs gets the ordered job list before the first one.
+    /**
+     * Separate branches run at once, up to io.limits().chats. Within a branch, memories
+     * run in order and each side prompt runs in order with itself; different side prompts
+     * run together up to io.limits().sidePrompts, and a side prompt waits only for the
+     * memories its context reads. A range shared by several branches is generated once:
+     * the others wait for that result. Reads, stages and saves of one branch run one at a
+     * time. control.paused() stops new jobs and lets running ones finish. control.onJobs
+     * gets the ordered job list before the first one. progress gets one event per job
+     * start, retry, save and failure, each with the running counts.
+     */
     async function run(plan, selected, progress = () => {}, control = {}) {
         const included = plan.branches.filter(chat => !chat.blocked && selected.has(chat.file));
         const jobs = included.flatMap(chat => [...chat.memories, ...chat.reports].map(op => ({ chat, op })));
@@ -519,59 +551,173 @@ export function createBranchBackfill(io) {
         for (const chat of included) {
             if (chat.split && !chat.memories.length && !chat.reports.length) jobs.push({ chat, op: { kind: 'split' } });
         }
+        jobs.forEach((job, index) => { job.index = index; });
         const result = { total: jobs.length, completed: 0, generated: 0, shared: 0, failed: [], errors: [], stopped: false, paused: false };
         const view = ({ chat, op }) => ({ file: chat.file, kind: op.kind, start: op.start, end: op.end, title: op.recipe?.title || '' });
         control.onJobs?.(jobs.map(view));
-        let lastEnd;
-        let reuse = [];
-        try {
-            for (const [index, { chat, op }] of jobs.entries()) {
-                if (chat.failed) continue;
-                if (control.paused?.()) {
-                    result.paused = true;
-                    break;
-                }
-                guard(plan.root, plan.manual);
-                const job = view({ chat, op });
-                progress({ ...result, index, file: chat.file, op: job });
+        const limits = io.limits?.() || {};
+        const whole = (value, fallback) => Math.max(1, Math.floor(Number(value) || fallback));
+        const chatLimit = whole(limits.chats, 1);
+        const sidePromptLimit = whole(limits.sidePrompts, 1);
+        const emit = (type, job, extra = {}) => {
+            try {
+                progress({ ...result, failed: [...result.failed], type, index: job.index, file: job.chat.file, op: view(job), ...extra });
+            } catch (error) {
+                // A display error never stops or fails a job.
+                console.warn('STMemoryBooks: Branch backfill progress', error);
+            }
+        };
+        const halt = error => {
+            if (result.stopped) return;
+            result.stopped = true;
+            result.reason = error?.backfillReason || 'stopped';
+        };
+        const queues = new Map();
+        // One branch's verify, stage and save never interleave with another of its own jobs.
+        const exclusive = (chat, work) => {
+            const next = (queues.get(chat) || Promise.resolve()).then(work);
+            queues.set(chat, next.catch(() => {}));
+            return next;
+        };
+        const generations = new Map();
+
+        async function generate(job, context) {
+            const { chat, op } = job;
+            const limit = Math.max(0, Math.floor(Number(io.retryLimit?.(op)) || 0));
+            for (let attempt = 0; ; attempt++) {
                 try {
-                    if (op.kind === 'split') {
-                        await commit(plan, chat, { data: structuredClone(chat.data) }, chat.sharedEnd);
-                    } else {
+                    const output = await io.generate(chat, op, context);
+                    guard(plan.root, plan.manual);
+                    return output;
+                } catch (error) {
+                    // Stops and a changed open chat are never retried.
+                    guard(plan.root, plan.manual);
+                    // Coded failures (changed chat or book, profile, prompt too long) are never retried.
+                    if (attempt >= limit || error?.backfillReason || !io.retryable?.(error)) throw error;
+                    emit('retry', job, { attempt: attempt + 1, limit });
+                    await io.wait?.(io.retryDelay?.(op, attempt + 1) || 0);
+                    guard(plan.root, plan.manual);
+                }
+            }
+        }
+
+        // Wait for the same range of a compatible branch, or generate it and let others wait.
+        async function shared(job, key, context) {
+            const { chat, op } = job;
+            const list = generations.get(key) || [];
+            generations.set(key, list);
+            for (;;) {
+                const found = list.find(item => compatible(item.chat, chat, op));
+                if (!found) break;
+                try {
+                    return { output: await found.promise, hit: true };
+                } catch {
+                    // Its owner failed. The failed entry is gone; try again or generate here.
+                    guard(plan.root, plan.manual);
+                }
+            }
+            const item = { chat, promise: generate(job, context) };
+            list.push(item);
+            item.promise.catch(() => list.splice(list.indexOf(item), 1));
+            const output = await item.promise;
+            result.generated++;
+            return { output, hit: false };
+        }
+
+        async function execute(job) {
+            const { chat, op } = job;
+            if (chat.failed || result.stopped) return;
+            if (result.paused || control.paused?.()) {
+                result.paused = true;
+                return;
+            }
+            try {
+                guard(plan.root, plan.manual);
+            } catch (error) {
+                halt(error);
+                return;
+            }
+            emit('start', job);
+            try {
+                if (op.kind === 'split') {
+                    await exclusive(chat, () => commit(plan, chat, { data: structuredClone(chat.data) }, chat.sharedEnd));
+                    result.completed++;
+                } else {
+                    const context = await exclusive(chat, async () => {
                         await verify(plan, chat);
-                        const context = inputs(chat, op);
-                        if (op.end !== lastEnd) { lastEnd = op.end; reuse = []; }
-                        const key = fingerprint({ kind: op.kind, start: op.start, recipe: op.recipe.identity, context });
-                        const hit = reuse.find(item => item.key === key && compatible(item.chat, chat, op));
-                        let output = hit?.output;
-                        if (!hit) {
-                            output = await io.generate(chat, op, context);
-                            guard(plan.root, plan.manual);
-                            result.generated++;
-                        }
+                        return inputs(chat, op);
+                    });
+                    const key = fingerprint({ kind: op.kind, start: op.start, end: op.end, recipe: op.recipe.identity, context });
+                    const { output, hit } = await shared(job, key, context);
+                    await exclusive(chat, async () => {
+                        // Staged from the branch's latest book, after its earlier saves.
                         const staged = await io.stage(chat, op, context, structuredClone(output));
                         if (!staged?.entry || !staged?.data?.entries) throw failure('unavailable');
                         await commit(plan, chat, staged, op.end);
-                        if (hit) result.shared++;
-                        else reuse.push({ chat, key, output });
-                    }
+                    });
                     result.completed++;
-                } catch (error) {
+                    if (hit) result.shared++;
+                }
+                emit('done', job);
+            } catch (error) {
+                try {
                     guard(plan.root, plan.manual);
+                } catch (stop) {
+                    halt(stop);
+                    return;
+                }
+                // The first failure stops the branch; jobs already running may still finish.
+                if (!chat.failed) {
                     chat.failed = true;
                     result.failed.push({ file: chat.file, reason: error.backfillReason || 'unavailable' });
                     // What failed and why, for the popup and the console. A coded failure's message is only its code.
                     const message = String(error?.message || '');
                     result.errors.push({
-                        file: chat.file, job: view({ chat, op }), error,
+                        file: chat.file, job: view(job), error,
                         detail: message && message !== error?.backfillReason ? message : '',
                     });
                 }
+                emit('failed', job);
             }
-        } catch (error) {
-            result.stopped = true;
-            result.reason = error.backfillReason || 'stopped';
         }
+
+        async function runBranch(chat) {
+            const own = jobs.filter(job => job.chat === chat);
+            const memories = own.filter(job => job.op.kind !== 'report');
+            for (const job of memories) job.settled = deferred();
+            const chains = new Map();
+            for (const job of own) {
+                if (job.op.kind !== 'report') continue;
+                const recipe = job.op.recipe;
+                if (!chains.has(recipe)) chains.set(recipe, []);
+                chains.get(recipe).push(job);
+            }
+            const gate = limiter(sidePromptLimit);
+            const memoryLane = (async () => {
+                for (const job of memories) {
+                    try {
+                        await execute(job);
+                    } finally {
+                        job.settled.resolve();
+                    }
+                }
+            })();
+            const reportLanes = [...chains.values()].map(async chain => {
+                for (const job of chain) {
+                    // Past memories in its context must be saved first.
+                    if (job.op.recipe.previous) {
+                        await Promise.all(memories.filter(m => m.op.end < job.op.start).map(m => m.settled.promise));
+                    }
+                    await gate(() => execute(job));
+                }
+            });
+            await Promise.all([memoryLane, ...reportLanes]);
+        }
+
+        const order = [...new Set(jobs.map(job => job.chat))];
+        await Promise.all(Array.from({ length: Math.min(chatLimit, order.length) }, async () => {
+            while (order.length) await runBranch(order.shift());
+        }));
         if (plan.root.written) {
             try {
                 guard(plan.root, plan.manual);
