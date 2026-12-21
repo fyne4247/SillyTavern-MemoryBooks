@@ -1,6 +1,15 @@
 export const SIDE_PROMPT_HISTORY_KEY = 'STMB_sidePromptHistory';
 export const SIDE_PROMPT_SUFFIX = ' (STMB SidePrompt)';
 
+export function isSidePromptEntryTitle(title) {
+    if (typeof title !== 'string') return false;
+    const clean = title.trimEnd();
+    return clean.endsWith(SIDE_PROMPT_SUFFIX)
+        || clean.endsWith(' (STMB Plotpoints)')
+        || clean.endsWith(' (STMB Scoreboard)')
+        || clean.endsWith(' (STMB Tracker)');
+}
+
 /** Builds the history identity independently of prompt display names and inclusion groups. */
 export function buildSidePromptHistoryRequest(template, settings, sceneContext, titleBase, legacyTitles) {
     const ref = sceneContext?.chatRef;

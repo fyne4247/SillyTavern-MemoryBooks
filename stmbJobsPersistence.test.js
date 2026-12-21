@@ -5,17 +5,20 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { readFileSync } from 'node:fs';
+import * as compaction from './queueCompaction.js';
 import * as lanePolicy from './sidePromptLanePolicy.js';
 import * as retryPolicy from './stmbJobRetryPolicy.js';
 import * as queuePolicy from './stmbJobQueuePolicy.js';
+import { getSourceTierForTarget, getSummaryTierLabel, getSummaryTypeKey } from './summaryTiers.js';
 
 /** A jobs module with an in-memory localforage, owning the saved queue like the only open tab. */
-function jobsHarness(saved, { localStorage } = {}) {
+function jobsHarness(saved, { localStorage, logger = console, now = Date.now } = {}) {
     const source = readFileSync(new URL('./stmbJobs.js', import.meta.url), 'utf8')
         .replace(/^import[\s\S]*?;\r?\n/gm, '').replace(/^export /gm, '');
     const deps = {
-        ...lanePolicy, ...retryPolicy, ...queuePolicy,
-        POPUP_RESULT: { CUSTOM1: 1001 }, structuredClone, console, setTimeout, clearTimeout, AbortController, DOMException,
+        ...compaction, ...lanePolicy, ...retryPolicy, ...queuePolicy,
+        POPUP_RESULT: { CUSTOM1: 1001 }, structuredClone, console: logger, setTimeout, clearTimeout, AbortController, DOMException,
+        Date: class extends Date { static now() { return now(); } },
         escapeHtml: String, tr: (_, fallback, args) => fallback.replace('{{count}}', args?.count),
         translate: fallback => fallback,
         createViewSort: () => ({ field: null, direction: 1, order: rows => rows, reset() {} }),
@@ -52,7 +55,7 @@ function jobsHarness(saved, { localStorage } = {}) {
             jobsUiInitialized = false;
             return { html: jobsRows.innerHTML, actions: jobsActions.innerHTML, summary: jobsSummary.textContent };
         };
-        return { render, hasActiveStmbJobs, cancelAllStmbJobs, startQueuePersistence, enqueueStmbJob, registerStmbJobExecutor, restorePersistedQueue, persistQueueNow, store, click,
+        return { autoCompactOutput, queueRequest, getStmbModuleSettings, render, hasActiveStmbJobs, cancelAllStmbJobs, startQueuePersistence, enqueueStmbJob, registerStmbJobExecutor, restorePersistedQueue, persistQueueNow, store, click,
             hasActiveStmbSidePromptLane, didStmbLaneComplete, cancelStmbJobsForChat, getStmbJobCancelCount, getJobGroupKey, cloneJobForView, getStmbChatKey, checkQueueOwnership,
             setRestored: value => { queueRestored = value; } };
     })()`, deps);
@@ -469,4 +472,198 @@ test('returning to a visible tab stops an overdue request without waiting for su
     await flush();
     assert.ok(signal.aborted);
     assert.equal(api.store().recentHistory[0].state, 'failed');
+});
+
+test('auto-compaction lives outside Jobs and archives each independent output before requesting a shorter draft', async () => {
+    const saved = new Map();
+    const api = jobsHarness(saved);
+    const settings = api.getStmbModuleSettings();
+    const ui = api.render();
+    assert.doesNotMatch(ui.actions + ui.html, /queue-settings|track-settings/);
+    settings.queueDefaults = { enabled: true, words: 2 };
+    settings.queueOverrides = { 'type:arc': { enabled: true, words: 2 } };
+    let calls = 0;
+    const args = {
+        original: 'one two three', chatKey: 'A', check() {},
+        generate: async () => {
+            calls++;
+            assert.ok([...saved.values()].includes('one two three'));
+            return 'one two';
+        },
+    };
+    assert.equal(await api.autoCompactOutput({ ...args, type: 'memory' }), args.original);
+    assert.equal(await api.autoCompactOutput({ ...args, type: 'arc' }), 'one two');
+    const tpl = { key: 'tracker', name: 'Tracker' };
+    assert.equal(await api.autoCompactOutput({ ...args, tpl, additionalRun: true }), args.original);
+    settings.queueDefaults.allRuns = true;
+    assert.equal(await api.autoCompactOutput({ ...args, tpl, additionalRun: true }), 'one two');
+    assert.equal(calls, 2);
+    assert.equal(saved.size, 2);
+});
+
+test('summary and topical-clip compaction keep the complete original when the provider truncates', async t => {
+    const original = 'First fact and second fact.';
+    const shortened = 'Both facts.';
+    const providerResponses = [
+        { full: { choices: [{ finish_reason: 'length' }] }, error: 'PROVIDER_TRUNCATION' },
+        { full: { truncated: true }, error: 'PROVIDER_TRUNCATION_FLAG' },
+        { full: { choices: [{ finish_reason: 'stop' }] }, error: null },
+    ];
+    const load = (file, name, deps) => {
+        const source = readFileSync(new URL(file, import.meta.url), 'utf8')
+            .replace(/^import[\s\S]*?;\r?\n/gm, '')
+            .replace(/^export\s+\{[\s\S]*?\}\s+from[^;]*;\r?\n/gm, '')
+            .replace(/^[ \t]*export /gm, '');
+        return vm.runInNewContext(`${source}\n${name}`, deps);
+    };
+    const logger = { debug() {}, info() {}, warn() {} };
+    const assertProviderDidNotTruncate = load('./stmemory.js', 'assertProviderDidNotTruncate', { window: {}, console: logger });
+
+    for (const type of ['arc', 'topic']) {
+        await t.test(type, async () => {
+            for (const { full, error } of providerResponses) {
+                const saved = new Map();
+                const warnings = [];
+                const { autoCompactOutput, getStmbModuleSettings } = jobsHarness(saved, {
+                    logger: { warn: (_module, warning) => warnings.push(warning.code) },
+                });
+                getStmbModuleSettings().queueOverrides = { ['type:' + type]: { enabled: true, words: 2 } };
+                const requests = [];
+                const request = async ({ prompt }) => {
+                    requests.push(prompt);
+                    if (requests.length > 1) {
+                        assert.deepEqual([...saved.values()], [original]);
+                        return { full, text: shortened };
+                    }
+                    return { text: type === 'arc'
+                        ? JSON.stringify({ summaries: [{ title: 'Arc', summary: original }], unassigned_items: [] })
+                        : original };
+                };
+                const deps = { autoCompactOutput, assertProviderDidNotTruncate, getStmbChatKey: () => 'A', console: logger };
+                let result;
+                if (type === 'arc') {
+                    const run = load('./arcanalysis.js', 'runSummaryAnalysisSequential', {
+                        ...deps, sendRawCompletionRequest: request, extension_settings: {},
+                        createStmbInFlightTask: () => ({ throwIfStopped() {}, finish() {} }),
+                        throwIfStmbStopped() {}, estimateTokens: async () => ({ total: 100 }),
+                        CONSOLIDATION_REGENERATION_PRESET_KEY: 'regeneration',
+                        getSourceTierForTarget, getSummaryTierLabel, getSummaryTypeKey,
+                        tr: (_key, fallback) => fallback, translate: value => value,
+                    });
+                    const response = await run([{ uid: 1, content: 'Memory' }],
+                        { promptText: 'Summarize', presetKey: 'arc_default' }, { api: 'test', model: 'test' });
+                    result = response.summaryCandidates[0].summary;
+                } else {
+                    const run = load('./clipManager.js', 'requestTopicalClipDraft', {
+                        ...deps, requestCompletion: request, extension_settings: {}, oai_settings: {},
+                        getCurrentApiInfo: () => ({ completionSource: 'test' }),
+                        getUIModelSettings: () => ({ model: 'test' }), normalizeCompletionSource: value => value,
+                    });
+                    result = await run('Draft a clip', 0, false, 'A');
+                }
+                assert.equal(requests.length, 2, type);
+                assert.equal(result, error ? original : shortened, type);
+                assert.deepEqual(warnings, error ? [error] : [], type);
+            }
+        });
+    }
+});
+
+test('queued memory generation and auto-compaction have separate timeout windows', async t => {
+    const original = 'One fact and another fact.';
+    const shortened = 'Two facts.';
+    const memorySource = readFileSync(new URL('./stmemory.js', import.meta.url), 'utf8')
+        .replace(/^import[\s\S]*?;\r?\n/gm, '').replace(/^[ \t]*export /gm, '');
+    const indexSource = readFileSync(new URL('./index.js', import.meta.url), 'utf8');
+    const executorSource = indexSource.slice(indexSource.indexOf('async function executeQueuedMemoryJob('),
+        indexSource.indexOf('function fingerprintLorebookEntry('));
+    function fixture(mode) {
+        let elapsed = 0;
+        const archives = new Map();
+        const book = { entries: {} };
+        const requests = [];
+        const warnings = [];
+        const saved = [];
+        const logger = { warn: (_module, error) => warnings.push(String(error.message)), debug() {} };
+        const jobs = jobsHarness(archives, { now: () => elapsed, logger });
+        const settings = jobs.getStmbModuleSettings();
+        settings.queueTimeoutMinutes = 1;
+        settings.queueOverrides = { 'type:memory': { enabled: true, words: 2 } };
+        const job = {
+            id: 'memory', chatKey: 'chat', lorebookName: 'Book', abortController: new AbortController(),
+            payload: {
+                sceneData: { sceneStart: 0, sceneEnd: 19 }, settings: { moduleSettings: { allowSceneOverlap: true } },
+                compiledScene: { messages: [{ mes: 'Source' }], metadata: { sceneStart: 0, sceneEnd: 19 } },
+                profileSettings: { name: 'Test', prompt: 'Generate a memory', skipStructuredOutput: true, connection: { api: 'test' } },
+                memoryBooksContext: {},
+            },
+        };
+        const cancelled = () => new DOMException('Cancelled', 'AbortError');
+        const deps = {
+            window: {}, console: logger, extension_settings: {}, oai_settings: {},
+            autoCompactOutput: jobs.autoCompactOutput, normalizeCompletionSource: value => value,
+            getStmbChatKey: () => job.chatKey, isStmbStopError: error => error.name === 'AbortError',
+            StmbCancelledError: class extends Error { constructor() { super('Cancelled'); this.name = 'AbortError'; } },
+            applyGroupMemoryPolicy() {}, getGroupMemoryProfile: value => value,
+            mockPrompt: () => 'Generate a memory', estimateTokens: () => ({ total: 100 }),
+            provider: async ({ signal }) => {
+                requests.push({ signal, deadline: job.requestDeadline });
+                if (requests.length === 1) {
+                    elapsed += 40000;
+                    return { text: JSON.stringify({ content: original, title: 'Memory', keywords: [] }) };
+                }
+                assert.deepEqual([...archives.values()], [original]);
+                if (mode === 'cancel') job.abortController.abort();
+                if (mode === 'timeout') job.interruptRequest();
+                elapsed += 30000;
+                return { text: shortened };
+            },
+        };
+        const createMemory = vm.runInNewContext(`${memorySource}
+            waitForCharacterData = async () => true;
+            buildPrompt = mockPrompt;
+            sendRawCompletionRequest = provider;
+            createMemory;`, deps);
+        const execute = vm.runInNewContext(`${executorSource}\nexecuteQueuedMemoryJob`, {
+            createMemory, translate: text => text, getStmbChatKey: () => job.chatKey,
+            validateMultiCharacterLorebookBindingsForMemory: async () => ({ valid: true }),
+            shouldWriteMultiCharacterLorebooks: () => false, getAutomaticGroupMemoryAddOptions: () => ({}),
+            withLorebookWriteLanes: (_names, write) => write(),
+            loadWorldInfo: async () => book, addMemoryToLorebook: async memory => {
+                saved.push(memory.content);
+                return { success: true, entryId: 1 };
+            },
+            deepClone: structuredClone,
+            updateHighestMemoryProcessedForChatRef: async () => ({ status: 'saved' }),
+            applyQueuedMemoryAutoHide: async () => {}, completeQueuedMemoryPostSave: async () => {},
+        });
+        const context = {
+            request: work => jobs.queueRequest(job, work),
+            setState() {}, patch() {},
+            throwIfCancelled() { if (job.abortController.signal.aborted) throw cancelled(); },
+        };
+        return { run: () => execute(job, context), requests, saved, warnings };
+    }
+
+    await t.test('each request can finish within its own deadline', async () => {
+        const f = fixture('success');
+        await f.run();
+        assert.deepEqual(f.requests.map(request => request.deadline), [60000, 100000]);
+        assert.deepEqual(f.saved, [shortened]);
+    });
+    await t.test('a compaction timeout still saves the complete original', async () => {
+        const f = fixture('timeout');
+        await f.run();
+        assert.notEqual(f.requests[0].signal, f.requests[1].signal);
+        assert.equal(f.requests[0].signal.aborted, false);
+        assert.equal(f.requests[1].signal.aborted, true);
+        assert.deepEqual(f.warnings, ['Request timed out']);
+        assert.deepEqual(f.saved, [original]);
+    });
+    await t.test('canceling during compaction still prevents a save', async () => {
+        const f = fixture('cancel');
+        await assert.rejects(f.run(), { name: 'AbortError' });
+        assert.equal(f.requests[1].signal.aborted, true);
+        assert.deepEqual(f.saved, []);
+    });
 });

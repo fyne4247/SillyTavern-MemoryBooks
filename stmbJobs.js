@@ -17,6 +17,8 @@ import { localforage } from '../../../../lib.js';
 import { translate } from '../../../i18n.js';
 import { Popup, POPUP_RESULT, POPUP_TYPE } from '../../../popup.js';
 import { guardPendingProgress, isProgressChatLoaded, updateProgress } from './stmbProgress.js';
+import { mountAutoCompactSettings } from './autoCompactSettings.js';
+import { compactReport, outputLimits, reportLimits } from './queueCompaction.js';
 import { createViewSort } from './viewSort.js';
 import {
     buildJobRetryPlan,
@@ -1702,7 +1704,6 @@ function laneControls(row, paused) {
     const label = paused ? tr('STMemoryBooks_Jobs_Resume', 'Resume') : tr('STMemoryBooks_Jobs_Pause', 'Pause');
     return `<div class="stmb-jobs-row-actions">
         <button type="button" class="menu_button stmb-jobs-row-action" ${attr} data-action="${paused ? 'resume-track' : 'pause-track'}">${escapeHtml(label)}</button>
-        <button type="button" class="menu_button stmb-jobs-row-action" ${attr} data-action="track-settings">${escapeHtml(tr('STMemoryBooks_Compaction_Title', 'Compaction'))}</button>
     </div>`;
 }
 
@@ -1729,46 +1730,46 @@ async function showOriginals(selectedKey = '') {
     return popup.show();
 }
 
-async function showQueueSettings(row = null) {
-    const settings = getStmbModuleSettings();
-    const key = row?.templateKey ? 'tpl:' + row.templateKey : '';
-    const defaults = settings.queueDefaults || {};
-    const own = key && settings.queueOverrides?.[key];
-    const values = own || defaults;
-    const field = (id, label, value, max) => `<label>${escapeHtml(label)}
-        <input type="number" class="text_pole" min="0" max="${max}" step="1" id="stmb-q-${id}" value="${Number(value) || 0}"></label>`;
-    const content = `<h3>${escapeHtml(row?.title || tr('STMemoryBooks_Default', '(Default)'))}</h3>
-        ${key ? `<label class="checkbox_label"><input type="checkbox" id="stmb-q-inherit" ${own ? '' : 'checked'}>${escapeHtml(tr('STMemoryBooks_Default', '(Default)'))}</label>` : ''}
-        <label class="checkbox_label"><input type="checkbox" id="stmb-q-auto" ${values.enabled ? 'checked' : ''}>${escapeHtml(tr('STMemoryBooks_Jobs_AutoCompact', 'Auto-compact (one extra model request)'))}</label>
-        ${field('words', tr('STMemoryBooks_Jobs_Words', 'Word ceiling (0 = use prompt)'), values.words, 100000)}
-        ${field('tokens', tr('STMemoryBooks_Jobs_Tokens', 'Estimated token ceiling (0 = off)'), values.tokens ?? 6000, 1000000)}
-        ${key ? '' : field('minutes', tr('STMemoryBooks_Jobs_Timeout', 'Request timeout in minutes (0 = off)'), settings.queueTimeoutMinutes, 1440)}`;
-    const popup = new Popup(content, POPUP_TYPE.CONFIRM, '', {
+export async function showAutoCompactSettings(templates) {
+    const popup = new Popup('<h3>' + escapeHtml(tr('STMemoryBooks_AutoSettings', 'Auto-Compact Settings')) +
+        '</h3><div class="stmb-ac-settings"></div>', POPUP_TYPE.CONFIRM, '', {
+        wide: true, allowVerticalScrolling: true,
         okButton: tr('STMemoryBooks_Save', 'Save'), cancelButton: tr('STMemoryBooks_Cancel', 'Cancel'),
+        onClosing: dialog => dialog.result !== POPUP_RESULT.AFFIRMATIVE ||
+            [...dialog.dlg.querySelectorAll('input[type=number]')].every(field => field.reportValidity()),
     });
-    const input = id => popup.dlg.querySelector('#stmb-q-' + id);
-    if (key) {
-        const toggle = () => {
-            for (const id of ['auto', 'words', 'tokens']) input(id).disabled = input('inherit').checked;
-        };
-        input('inherit').addEventListener('change', toggle);
-        toggle();
-    }
+    const commit = mountAutoCompactSettings(popup.dlg.querySelector('.stmb-ac-settings'), getStmbModuleSettings(), templates, tr);
     if (await popup.show() !== POPUP_RESULT.AFFIRMATIVE) return;
-    const next = {
-        enabled: input('auto').checked,
-        words: clampInt(input('words').value, 0, 100000),
-        tokens: clampInt(input('tokens').value, 0, 1000000),
-    };
-    if (key) {
-        settings.queueOverrides ??= {};
-        if (input('inherit').checked) delete settings.queueOverrides[key];
-        else settings.queueOverrides[key] = next;
-    } else {
-        settings.queueDefaults = next;
-        settings.queueTimeoutMinutes = clampInt(input('minutes').value, 0, 1440);
-    }
+    commit();
     saveSettingsDebounced();
+}
+
+// Reuse the Jobs drawer's per-chat original-content archive, even for direct runs.
+export async function autoCompactOutput({ original, type, tpl, chatKey, generate, check, job, additionalRun = false }) {
+    const settings = getStmbModuleSettings();
+    // Legacy settings authorized individual queued reports only.
+    if (additionalRun && !(settings.queueOverrides?.['tpl:' + tpl.key] || settings.queueDefaults)?.allRuns) return original;
+    const limits = type ? outputLimits(type, settings) : reportLimits(tpl, settings);
+    if (!limits || !original) return original;
+    try {
+        return await compactReport({
+            original, tpl: tpl || {}, limits, check, generate,
+            backup: async text => {
+                const label = [tpl?.name || type, job?.range?.sceneStart, job?.range?.sceneEnd].filter(v => v != null).join(' · ');
+                const key = 'STMemoryBooks_original_' + encodeURIComponent(chatKey) + '/' + Date.now()
+                    + '/' + encodeURIComponent(label) + '/' + (job?.id || Math.random().toString(36).slice(2));
+                await localforage.setItem(key, text);
+                if (job) job.originalKey = key;
+            },
+        });
+    } catch (error) {
+        check();
+        const warning = tr('STMemoryBooks_Jobs_OriginalKept', 'Compaction failed. Kept original.');
+        if (job) job.compactWarning = warning;
+        globalThis.toastr?.warning?.(warning);
+        console.warn(MODULE_NAME, error);
+        return original;
+    }
 }
 
 function renderJobGroup(group, store) {
@@ -1843,7 +1844,6 @@ function renderStmbJobsUi() {
     if (activeStore?.pauses.size) jobsActions.innerHTML += button('resume-all', tr('STMemoryBooks_Jobs_ResumeAll', 'Resume All'));
     if (retryableRows(activeStore).length) jobsActions.innerHTML += button('retry-visible', tr('STMemoryBooks_Jobs_RetryAll', 'Retry All'));
     jobsActions.innerHTML += button('originals', tr('STMemoryBooks_Compaction_OriginalContent', 'Original content'));
-    jobsActions.innerHTML += button('queue-settings', tr('STMemoryBooks_Jobs_Settings', 'Queue settings'));
     if (rows.length === 0) {
         jobsRows.innerHTML = `<div class="stmb-jobs-empty">${escapeHtml(tr('STMemoryBooks_Jobs_Empty', 'No Memory Books jobs.'))}</div>`;
         return;
@@ -1993,10 +1993,6 @@ function handleQueueAction(action) {
         showOriginals().catch(error => console.warn(MODULE_NAME, error));
         return true;
     }
-    if (action === 'queue-settings') {
-        showQueueSettings().catch(error => console.warn(MODULE_NAME, error));
-        return true;
-    }
     if (action !== 'resume-all' && action !== 'retry-visible') return false;
     const key = getStmbChatKey();
     const store = jobStores.get(key);
@@ -2029,17 +2025,13 @@ function handlePanelClick(event) {
         }
         return;
     }
-    if (action === 'pause-track' || action === 'resume-track' || action === 'track-settings') {
+    if (action === 'pause-track' || action === 'resume-track') {
         const key = getStmbChatKey();
         const store = jobStores.get(key);
         let lane;
         try { lane = decodeURIComponent(target.dataset.lane || ''); } catch { return; }
         const row = getCurrentStoreRows().find(item => item.laneKey === lane);
         if (!lane || !row || !store) return;
-        if (action === 'track-settings') {
-            showQueueSettings(row).catch(error => console.warn(MODULE_NAME, error));
-            return;
-        }
         if (action === 'pause-track') store.pauses.set(lane, { title: getJobLabel(row), templateKey: row.templateKey });
         else store.pauses.delete(lane);
         touchStore(store);

@@ -27,8 +27,8 @@ import { fingerprintRollbackEntry } from './memoryRollback.js';
 
 const MODULE_NAME = 'STMemoryBooks-AddLore';
 
-/** Save a staged side-prompt update and publish it only after SillyTavern accepts it. */
-async function saveSidePromptLorebookChecked(name, data) {
+/** Publish a staged update to the cache only after SillyTavern accepts it. */
+export async function saveSidePromptLorebookChecked(name, data) {
     const response = await fetch('/api/worldinfo/edit', {
         method: 'POST', headers: getRequestHeaders(), body: JSON.stringify({ name, data }),
     });
@@ -608,7 +608,8 @@ export async function addMemoryToLorebook(memoryResult, lorebookValidation, opti
         if (options.applyCharacterFilters === false || isCharacterAwarenessDisabled({}, effectiveMemoryResult.metadata)) {
             delete newEntry.characterFilter;
         }
-        await saveWorldInfo(lorebookValidation.name, lorebookValidation.data, true);
+        if (options.checkedSave) await saveSidePromptLorebookChecked(lorebookValidation.name, lorebookValidation.data);
+        else await saveWorldInfo(lorebookValidation.name, lorebookValidation.data, true);
 
         if (options.showNotification !== false && settings.moduleSettings?.showNotifications !== false) {
             toastr.success(
@@ -1529,5 +1530,5 @@ export async function upsertLorebookEntryByTitle(lorebookName, lorebookData, tit
         await Promise.resolve(reloadEditor(lorebookName));
     }
 
-    return { uid: entry.uid, created };
+    return { uid: entry.uid, created, savedEntry: entry };
 }

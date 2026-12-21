@@ -1,8 +1,6 @@
 // Copyright (C) 2024–2026 Aiko Hanasaki
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import { localforage } from '../../../../lib.js';
-import { compactReport, reportLimits } from './queueCompaction.js';
 import { chat, chat_metadata } from '../../../../script.js';
 import { extension_settings } from '../../../extensions.js';
 import { loadWorldInfo, world_names } from '../../../world-info.js';
@@ -27,6 +25,7 @@ import {
     resolveContextSettingEntries,
 } from './contextSettingsManager.js';
 import {
+    autoCompactOutput,
     areStmbJobsEnabled,
     awaitStmbJobApproval,
     enqueueStmbJob,
@@ -48,7 +47,7 @@ import {
     buildSidePromptRegenerationSnapshot,
     SIDE_PROMPT_REGENERATION_METADATA_KEY,
 } from './memoryRegeneration.js';
-import { buildSidePromptHistoryRequest, resolveSidePromptHistory } from './sidePromptHistory.js';
+import { buildSidePromptHistoryRequest, isSidePromptEntryTitle as isReportTitle, resolveSidePromptHistory } from './sidePromptHistory.js';
 
 
 const MODULE_NAME = 'STMemoryBooks-SidePrompts';
@@ -591,12 +590,7 @@ function getSidePromptTitleSuffix() {
 }
 
 export function isSidePromptEntryTitle(title) {
-    if (typeof title !== 'string') return false;
-    const clean = title.trimEnd();
-    return clean.endsWith(STMB_SIDE_PROMPT_TITLE_SUFFIX)
-        || clean.endsWith(' (STMB Plotpoints)')
-        || clean.endsWith(' (STMB Scoreboard)')
-        || clean.endsWith(' (STMB Tracker)');
+    return isReportTitle(title);
 }
 
 function getResolvedSidePromptTitleBase(tpl, runtimeMacros = {}) {
@@ -735,7 +729,9 @@ async function refreshQueuedSidePromptPrior(payload, lorebookName) {
     if (!parts || !tpl || !payload?.sidePromptHistory) return null;
     const fresh = await withStmbWriteLane({ type: 'lorebook', name: lorebookName }, () => loadWorldInfo(lorebookName));
     if (!fresh?.entries) throw new Error(`Lorebook "${lorebookName}" could not be loaded.`);
-    const prior = resolveSidePromptHistory(fresh, payload.sidePromptHistory).latest?.content || '';
+    const previous = resolveSidePromptHistory(fresh, payload.sidePromptHistory).latest;
+    const prior = previous?.content || '';
+    if (payload.branchPlan) payload.branchPlan.priorEnd = prior ? getStoredSidePromptLastMessageId(tpl, previous) : -1;
     if (prior === String(payload.priorContent || '')) return null;
     const finalPrompt = buildPrompt(
         tpl.prompt,
@@ -811,13 +807,18 @@ export async function generateSidePromptFromSnapshot({ snapshot, compiledScene, 
     return { content: String(content).trim(), template: prepared.template };
 }
 
-async function runSidePromptAttempt({ taskLabel, finalPrompt, conn, runEpoch }) {
+async function runSidePromptAttempt({ taskLabel, finalPrompt, conn, runEpoch, tpl }) {
+    const chatKey = getStmbChatKey();
     throwIfStmbStopped(runEpoch);
     const task = createStmbInFlightTask(taskLabel);
     try {
         const text = await runLLM(finalPrompt, conn, { signal: task.signal });
         task.throwIfStopped();
-        return text;
+        return await autoCompactOutput({
+            original: text, tpl, chatKey, additionalRun: true,
+            check: () => task.throwIfStopped(),
+            generate: prompt => runLLM(prompt, conn, { signal: task.signal }),
+        });
     } finally {
         task.finish();
     }
@@ -893,6 +894,7 @@ async function resolveSidePromptPreview({
 
         if (previewResult?.action === 'retry') {
             textToSave = await runSidePromptAttempt({
+                tpl,
                 taskLabel: retryTaskLabel,
                 finalPrompt,
                 conn,
@@ -933,7 +935,12 @@ function getAutomaticSetSkippedItems(skipped = [], trigger) {
     ));
 }
 
-function buildSidePromptJob({ tpl, lore, compiledScene, prepared, runtimeMacros = {}, trigger = 'manual', setMeta = null, chatRef: providedChatRef = null, chatKey: providedChatKey = null, parentJobId = '', parentJobOrder = null }) {
+let distributeBranches;
+export function setBranchDistributor(distribute) {
+    distributeBranches = distribute;
+}
+
+function buildSidePromptJob({ branchPlan = null, tpl, lore, compiledScene, prepared, runtimeMacros = {}, trigger = 'manual', setMeta = null, chatRef: providedChatRef = null, chatKey: providedChatKey = null, parentJobId = '', parentJobOrder = null }) {
     const lbs = getEffectiveLorebookSettingsForTemplate(tpl);
     const { defaults, entryOverrides } = makeUpsertParamsFromLorebook(lbs, runtimeMacros);
     const chatRef = providedChatRef || getCurrentStmbChatRef();
@@ -951,6 +958,10 @@ function buildSidePromptJob({ tpl, lore, compiledScene, prepared, runtimeMacros 
             sceneEnd: compiledScene.metadata.sceneEnd,
         } : null,
         payload: {
+            branchPlan: branchPlan && {
+                ...branchPlan,
+                priorEnd: prepared.prior ? getStoredSidePromptLastMessageId(tpl, prepared.existing) : -1,
+            },
             trigger,
             tpl: structuredClone(tpl),
             lorebookName: lore?.name || '',
@@ -1092,30 +1103,14 @@ async function executeQueuedSidePromptJob(job, context) {
     if (!ensureSidePromptTextNotBlank(text, tpl, payload.trigger || 'queued')) {
         throw new Error('Blank side prompt response');
     }
-    try {
-        text = await compactReport({
-            original: text,
-            tpl,
-            limits: reportLimits(tpl, extension_settings?.STMemoryBooks?.moduleSettings || {}),
-            check: () => context.throwIfCancelled(),
-            backup: async original => {
-                const label = [job.title, job.range?.sceneStart, job.range?.sceneEnd].join(' · ');
-                const key = 'STMemoryBooks_original_' + encodeURIComponent(job.chatKey) + '/' + Date.now()
-                    + '/' + encodeURIComponent(label) + '/' + job.id;
-                await localforage.setItem(key, original);
-                job.originalKey = key;
-            },
-            generate: prompt => {
-                context.setState('compacting', { detail: tpl.name });
-                return context.request(signal => runLLM(prompt, payload.conn, { signal }));
-            },
-        });
-    } catch (error) {
-        context.throwIfCancelled();
-        job.compactWarning = tr('STMemoryBooks_Jobs_OriginalKept', 'Compaction failed. Kept original.');
-        globalThis.toastr?.warning?.(job.compactWarning);
-        console.warn(MODULE_NAME, error);
-    }
+    text = await autoCompactOutput({
+        original: text, tpl, job, chatKey: job.chatKey,
+        check: () => context.throwIfCancelled(),
+        generate: prompt => {
+            context.setState('compacting', { detail: tpl.name });
+            return context.request(signal => runLLM(prompt, payload.conn, { signal }));
+        },
+    });
     context.throwIfCancelled();
     if (extension_settings?.STMemoryBooks?.moduleSettings?.showMemoryPreviews) {
         const approval = await awaitStmbJobApproval(
@@ -1158,6 +1153,7 @@ async function executeQueuedSidePromptJob(job, context) {
         }
     }
     context.throwIfCancelled();
+    let saved;
     context.setState('saving', { detail: lorebookName });
     await withStmbWriteLane({ type: 'lorebook', name: lorebookName }, async () => {
         // A run canceled (or moved to another tab) while it waited for the lorebook does not save.
@@ -1167,7 +1163,7 @@ async function executeQueuedSidePromptJob(job, context) {
             throw new Error(`Lorebook "${lorebookName}" could not be loaded.`);
         }
         context.throwIfCancelled();
-        await upsertLorebookEntryByTitle(
+        saved = await upsertLorebookEntryByTitle(
             lorebookName,
             fresh,
             payload.unifiedTitle,
@@ -1193,6 +1189,10 @@ async function executeQueuedSidePromptJob(job, context) {
             },
         );
     });
+    if (payload.branchPlan) {
+        await distributeBranches(payload.branchPlan, lorebookName, saved.savedEntry, payload.promptParts?.prevSummaries,
+            () => context.isCancelled());
+    }
     context.setResult({ lorebookName, title: payload.unifiedTitle });
 }
 
@@ -1216,7 +1216,12 @@ async function executeQueuedSidePromptBatchJob(job, context) {
                 throw new Error('Side prompt batch item snapshot is incomplete.');
             }
             const conn = item.conn?.apiKeyStripped ? restoreConnectionSecret(item.conn) : item.conn;
-            const text = await runLLM(item.finalPrompt, conn, { signal: context.signal });
+            const original = await runLLM(item.finalPrompt, conn, { signal: context.signal });
+            const text = await autoCompactOutput({
+                original, tpl, chatKey: job.chatKey, additionalRun: true,
+                check: () => context.throwIfCancelled(),
+                generate: prompt => runLLM(prompt, conn, { signal: context.signal }),
+            });
             context.throwIfCancelled();
             return {
                 ok: true,
@@ -1634,6 +1639,7 @@ export async function evaluateTrackers() {
                     model: prepared.conn.model,
                 });
                 resultText = await runSidePromptAttempt({
+                    tpl,
                     taskLabel: `SidePrompt:onInterval:${tpl?.key || tpl?.name || 'unknown'}`,
                     finalPrompt: prepared.finalPrompt,
                     conn: prepared.conn,
@@ -1912,6 +1918,7 @@ export async function runAfterMemory(compiledScene, profile = null, options = {}
                         model: prepared.conn.model,
                     });
                     const text = await runSidePromptAttempt({
+                        tpl,
                         taskLabel: `SidePrompt:onAfterMemory:${tpl?.key || tpl?.name || 'unknown'}`,
                         finalPrompt: prepared.finalPrompt,
                         conn: prepared.conn,
@@ -2205,6 +2212,7 @@ export async function runSidePrompt(args) {
                 model: prepared.conn.model,
             });
             resultText = await runSidePromptAttempt({
+                tpl,
                 taskLabel: `SidePrompt:manual:${tpl?.key || tpl?.name || 'unknown'}`,
                 finalPrompt: prepared.finalPrompt,
                 conn: prepared.conn,
@@ -2366,6 +2374,7 @@ export async function runSidePromptCatchup(rawArgs = '', options = {}) {
         }
 
         // What to catch up: the chat's interval and after-memory side prompts, or the one named.
+        const plan = await options.prepareBranches?.();
         let runItems = await resolveCatchupRunItems();
         if (!stillOriginChat()) {
             toastr.warning(chatChangedMessage(), 'STMemoryBooks');
@@ -2542,7 +2551,14 @@ export async function runSidePromptCatchup(rawArgs = '', options = {}) {
                 throwIfStmbStopped(runEpoch);
                 // Compiling and preparing read the open chat; drop this run if another chat was opened meanwhile.
                 if (!stillOriginChat()) break;
+                // A custom target is independent of the primary branch books.
+                const primary = lore.source !== 'templateOverride' &&
+                    (lore.source !== 'chatOverride' || getSidePromptChatLorebookOverrides()[tpl.key] === '__memory__');
+                const branchPlan = plan && primary ? await plan(compiled.metadata.sceneEnd, prepared.promptParts?.prevSummaries) : null;
+                throwIfStmbStopped(runEpoch);
+                if (!stillOriginChat()) break;
                 const queuedJob = enqueueStmbJob(buildSidePromptJob({
+                    branchPlan,
                     tpl,
                     lore,
                     compiledScene: compiled,
@@ -2772,6 +2788,7 @@ export async function runSidePromptSet(args, options = {}) {
                 });
 
                 let resultText = await runSidePromptAttempt({
+                    tpl,
                     taskLabel: `SidePrompt:set:${set.key}:${tpl?.key || tpl?.name || 'unknown'}`,
                     finalPrompt: prepared.finalPrompt,
                     conn: prepared.conn,

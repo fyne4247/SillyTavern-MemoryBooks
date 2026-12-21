@@ -40,3 +40,13 @@ test('no extra model request after cancellation during backup', async () => {
     }), /cancelled/);
     assert.equal(called, false);
 });
+
+test('output types do not inherit report limits or each other', async () => {
+    const { outputLimits } = await import('./queueCompaction.js');
+    const settings = { ...defaults, queueOverrides: { 'type:arc': { enabled: true, words: 170 } } };
+    assert.deepEqual(outputLimits('arc', settings), { words: 170, tokens: 0 });
+    for (const key of ['memory', 'chapter', 'book', 'legend', 'series', 'epic', 'topic']) {
+        assert.equal(outputLimits(key, settings), null);
+    }
+    assert.deepEqual(reportLimits(tpl, settings), { words: 1500, tokens: 6000 });
+});

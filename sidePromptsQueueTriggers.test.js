@@ -76,7 +76,10 @@ function sidePromptsHarness({ chatLength = 40, interval = 10 } = {}) {
             state.onCompile?.(start, end);
             return { metadata: { sceneStart: start, sceneEnd: end }, readFromChat: getStmbChatKey() };
         };
-        prepareSidePromptRun = async () => { state.onPrepare?.(); return { finalPrompt: 'p', conn: {}, unifiedTitle: 'Assess' }; };
+        prepareSidePromptRun = async () => {
+            state.onPrepare?.();
+            return { finalPrompt: 'p', conn: {}, unifiedTitle: 'Assess', promptParts: { prevSummaries: state.prevSummaries } };
+        };
         buildSidePromptJob = ({ compiledScene, chatRef = null, chatKey = null }) => ({
             type: 'sidePrompt',
             chatKey: chatKey || getStmbChatKey(chatRef || getCurrentStmbChatRef()),
@@ -258,4 +261,27 @@ test('one preparation failure leaves other trackers queued and retries only the 
     await api.runAfterMemory(scene, null, options);
     assert.equal(state.queued.length, 2);
     assert.equal(options.queuedIdentities.length, 2);
+});
+
+test('Stop during branch planning prevents enqueueing the pending report', async () => {
+    const { api, state } = sidePromptsHarness();
+    await api.runSidePromptCatchup('', { prepareBranches: async () => async () => {
+        state.stopped = true;
+        return {};
+    } });
+    assert.equal(state.stopped, true);
+    assert.equal(state.queued.length, 0);
+});
+
+
+test('side-prompt catch-up verifies the previous memories included in each prompt', async () => {
+    const { api, state } = sidePromptsHarness({ chatLength: 10 });
+    state.prevSummaries = [{ chatId: 'A', range: { start: 0, end: 4 } }];
+    const plans = [];
+    await api.runSidePromptCatchup('', { prepareBranches: async () => async (end, summaries) => {
+        plans.push({ end, summaries });
+        return null;
+    } });
+    assert.deepEqual(plans, [{ end: 9, summaries: state.prevSummaries }]);
+    assert.equal(state.queued.length, 1);
 });
