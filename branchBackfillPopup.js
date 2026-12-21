@@ -337,7 +337,9 @@ export async function showBackfillPopup(engine, task, options) {
             }
             status.textContent = backfillNotice(error.backfillReason);
             // Keep what this run saved before the error.
-            result = { completed: last.completed || 0, total: last.total || 0, failed: [], stopped: true, reason: error.backfillReason || 'stopped' };
+            // Only a cancelled task is a stop; anything else keeps its own reason.
+            const reason = task.signal.aborted ? 'stopped' : error.backfillReason || 'unavailable';
+            result = { completed: last.completed || 0, total: last.total || 0, failed: [], stopped: true, reason };
         } finally {
             running = false;
             pause.hidden = true;
