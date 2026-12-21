@@ -233,6 +233,44 @@ export function createBranchBackfill(io) {
         return data;
     }
 
+    /**
+     * The best book for an unbound chat to start from: another chat in the family
+     * whose bound book it alone owns and whose transcript checks pass, with the most
+     * memories inside the history the two chats share. Only those memories and side
+     * prompt checkpoints are copied. Null when no chat qualifies.
+     */
+    async function findDonor(chat, family, manual, generated) {
+        const { ref, file, messages } = chat;
+        let best = null;
+        for (const other of family) {
+            if (other === chat || other.meta.STMemoryBooks?.narratorMode?.enabled) continue;
+            const name = currentBook(other, manual);
+            if (!name || !io.names().includes(name)) continue;
+            try {
+                const shared = sharedMessageCount(messages, other.messages, { blankDates: linked(chat, other) });
+                if (!shared) continue;
+                const sharedEnd = shared - 1;
+                const data = await readBook(name, true);
+                if (bookOwner(data, ref) !== other.file) continue;
+                const state = data[branchBookMarker];
+                if (state && (state.owner !== branchBookOwner(ref, other.file) || state.manual !== manual ||
+                    await prefix(other.messages, state.end) !== state.hash)) continue;
+                const covered = memoryRanges(data, other.file, other.messages.length)
+                    .filter(range => range.end <= sharedEnd).reduce((end, range) => Math.max(end, range.end), -1);
+                if (covered < 0) continue;
+                // Most shared coverage wins; on a tie prefer a chat linked as a branch.
+                const score = [covered, Number(linked(chat, other))];
+                if (best && (best.score[0] > score[0] || (best.score[0] === score[0] && best.score[1] >= score[1]))) continue;
+                const seed = await inheritBranchBook(data, { source: name, ref: other.ref }, file, generated, null, sharedEnd);
+                if (!seed) continue;
+                best = { chat: other, name, sharedEnd, seed, score };
+            } catch {
+                // A book that cannot be verified is never copied.
+            }
+        }
+        return best;
+    }
+
     async function prepareBook(chat, family, rows, manual) {
         const { ref, file, meta, messages } = chat;
         const bound = currentBook(chat, manual);
@@ -257,7 +295,16 @@ export function createBranchBackfill(io) {
             if (!bound) throw failure('book');
         }
         if (attached === generated && bound !== generated) throw failure('book');
-        if (!bound) return { name: generated, data: { entries: {} }, exists: false };
+        if (!bound) {
+            // No book yet: start from the related chat whose own book covers the most shared history.
+            const donor = await findDonor(chat, family, manual, generated);
+            if (!donor) return { name: generated, data: { entries: {} }, exists: false };
+            return {
+                name: generated, data: donor.seed.data, exists: false, reportsFromParent: donor.seed.reports,
+                source: { name: donor.name, expected: fingerprint(donor.seed.data), parent: donor.chat, donor: { generated } },
+                sharedEnd: donor.sharedEnd,
+            };
+        }
         const data = await readBook(bound, true);
         if (generated !== base && data[branchBookMarker]?.owner !== branchBookOwner(ref, file)) throw failure('book');
         const owner = bookOwner(data, ref);
@@ -379,9 +426,14 @@ export function createBranchBackfill(io) {
         if (io.busy(ref, name, chat.reportTitles)) throw failure('busy');
         if (!sameChat(chat, await io.read(ref, file), manual)) throw failure('changed');
         if (chat.source && !chat.exists) {
-            const { parent, expected, name: inherited } = chat.source;
-            if ((parent && !sameChat(parent, await io.read(ref, parent.file), manual)) ||
-                fingerprint(await readBook(inherited, true)) !== expected) throw failure('changed');
+            const { parent, expected, name: inherited, donor } = chat.source;
+            if (parent && !sameChat(parent, await io.read(ref, parent.file), manual)) throw failure('changed');
+            const source = await readBook(inherited, true);
+            // A donor's book may grow in the same run. Only the part copied from it must be unchanged.
+            const current = donor
+                ? (await inheritBranchBook(source, { source: inherited, ref: parent.ref }, file, donor.generated, null, chat.sharedEnd))?.data
+                : source;
+            if (!current || fingerprint(current) !== expected) throw failure('changed');
         }
         if (writing) {
             const rows = await io.list(ref);

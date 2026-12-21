@@ -525,7 +525,8 @@ test('a paused run stops between jobs, lists its jobs first, and a rescan finish
     const rest = await f.run(await f.scan('both'));
     assert.deepEqual(rest.failed, []);
     assert.equal(rest.paused, false);
-    assert.equal(result.completed + rest.completed, result.total);
+    // Unbound branches now start from the memories the first run saved, so the rest needs no more jobs.
+    assert.ok(result.completed + rest.completed <= result.total);
     assert.equal((await f.run(await f.scan('both'))).total, 0);
 });
 
@@ -544,4 +545,26 @@ test('a linked import whose copied history has no dates joins the family; an unl
     assert.deepEqual(result.failed, []);
     const book = await f.open('E');
     assert.equal(Object.values(book.entries).map(e => e.content).join(' '), f.chats.E.map(m => m.mes).join(' '));
+});
+
+test('an unbound branch starts from the related chat whose own book covers the most shared history', async () => {
+    const f = fixture();
+    // A owns a book; B (shares 0-4 with A) and C (shares 0-8 with B) have none.
+    f.bind('A', 'A book');
+    f.books['A book'] = { entries: { 0: memory('A', 0, 3), 1: memory('A', 4, 7, 1, 'A only') } };
+    f.bind('B', 'B book');
+    f.books['B book'] = { entries: { 0: memory('B', 0, 3, 0, 'B first'), 1: memory('B', 4, 7, 1, 'B second') } };
+    const original = structuredClone(f.books);
+    const plan = await f.scan();
+    const c = plan.branches.find(b => b.file === 'C');
+    // C shares 0-8 with B and 0-4 with A: B covers more, so both of B's memories carry over.
+    assert.deepEqual(c.memories.map(op => [op.start, op.end]), [[8, 9]]);
+    const result = await f.run(plan, ['C']);
+    assert.deepEqual(result.failed, []);
+    assert.deepEqual(f.books['A book'], original['A book']);
+    assert.deepEqual(f.books['B book'], original['B book']);
+    const book = await f.open('C');
+    const entries = Object.values(book.entries).sort((x, y) => x.STMB_start - y.STMB_start);
+    assert.deepEqual(entries.map(e => [e.STMB_chatId, e.STMB_start, e.content]),
+        [['C', 0, 'B first'], ['C', 4, 'B second'], ['C', 8, 'B8 C9']]);
 });
