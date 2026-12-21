@@ -336,6 +336,7 @@
   "STMemoryBooks_BranchCopyCreateFailed": "Salinan Buku Memori “{{name}}” tidak dicipta.",
   "STMemoryBooks_BranchCopyWorking": "Sedang menyalin Buku Memori cabang. Jangan tukar sembang sehingga proses ini selesai.",
   "STMemoryBooks_BranchCopyChatChanged": "Penyalinan Buku Memori cabang dihentikan kerana sembang aktif telah berubah.",
+  "STMemoryBooks_BranchCopySourceConflict": "Penyalinan cabang dijeda kerana Buku Memori dalam tab ini berbeza daripada versi yang disimpan. Salin sebarang perubahan yang belum disimpan ke tempat yang selamat sebelum memuat semula halaman ini, kemudian cuba lagi.",
   "STMemoryBooks_LorebookNameTemplate": "Templat Nama Buku Legenda:",
   "STMemoryBooks_LorebookNameTemplateDesc": "Templat untuk nama buku legenda yang dicipta secara automatik. Menyokong pemegang tempat {{char}}, {{user}}, {{chat}}.",
   "STMemoryBooks_LorebookNameTemplatePlaceholder": "LTM - {{char}} - {{chat}}",
@@ -1291,6 +1292,31 @@
   "STMemoryBooks_Jobs_Pause": "Jeda",
   "STMemoryBooks_Jobs_Resume": "Sambung",
   "STMemoryBooks_Jobs_ResumeAll": "Sambung semua",
+  "STMemoryBooks_Backfill_Title": "Lengkapkan cabang",
+  "STMemoryBooks_Backfill_Help": "Pratonton dan lengkapkan memori dan prom sampingan yang belum dijana dalam sembang berkaitan.",
+  "STMemoryBooks_Backfill_Interval": "Mesej bagi setiap memori",
+  "STMemoryBooks_Backfill_Mode": "Gunakan both, memories atau sideprompts.",
+  "STMemoryBooks_Backfill_Both": "Memori dan prom sampingan",
+  "STMemoryBooks_Backfill_Memories": "Memori sahaja",
+  "STMemoryBooks_Backfill_Update": "Kemas kini pratonton",
+  "STMemoryBooks_Backfill_Scan": "Mengimbas sembang berkaitan…",
+  "STMemoryBooks_Backfill_Counts": "Memori ({{memories}}) · Larian prom sampingan ({{reports}})",
+  "STMemoryBooks_Backfill_Total": "Sembang dipilih ({{chats}}) · Simpanan dirancang ({{count}})",
+  "STMemoryBooks_Backfill_Copy": "Salinan berasingan",
+  "STMemoryBooks_Backfill_Skipped": "Julat tersembunyi ({{hidden}}) dan prom sampingan yang dilindungi atau tidak tersedia ({{reports}}) dilangkau.",
+  "STMemoryBooks_Backfill_Confirm": "Sembang yang dipilih mungkin menghantar permintaan AI berbayar, termasuk permintaan tambahan untuk pemadatan. Setiap hasil disimpan tanpa pratonton berasingan. Buku Memori baharu dipautkan apabila anda membuka setiap sembang.",
+  "STMemoryBooks_Backfill_Start": "Mula melengkapkan",
+  "STMemoryBooks_Backfill_Stop": "Hentikan",
+  "STMemoryBooks_Backfill_Stopped": "Pengisian dihentikan.",
+  "STMemoryBooks_Backfill_Result": "{{completed}} daripada {{total}} disimpan · {{generated}} dijana · {{shared}} digunakan semula",
+  "STMemoryBooks_Backfill_Resume": "Buka semula sembang dan jalankan sekali lagi untuk melengkapkan baki yang tertinggal. Entri yang disimpan dikekalkan.",
+  "STMemoryBooks_Backfill_Locked": "Buka sembang individu tanpa Mod Pencerita atau Buku Memori yang dikunci.",
+  "STMemoryBooks_Backfill_Busy": "Selesaikan tugas tertunda sebelum mula melengkapkan cabang.",
+  "STMemoryBooks_Backfill_Changed": "Sembang atau Buku Legenda telah berubah. Simpan suntingan dan kemas kini pratonton.",
+  "STMemoryBooks_Backfill_Book": "Pemilik atau sejarah Buku Legenda ini tidak dapat disahkan.",
+  "STMemoryBooks_Backfill_Profile": "Semak profil, makro prom, persona dan tetapan konteks.",
+  "STMemoryBooks_Backfill_Threshold": "Prom terlalu panjang. Kurangkan selang atau konteks.",
+  "STMemoryBooks_Backfill_Error": "Gagal membaca, menjana atau menyimpan. Semak sambungan dan cuba lagi.",
   "STMemoryBooks_AutoSettings": "Tetapan pemadatan automatik",
   "STMemoryBooks_AutoInherited": "Mengikut tetapan bersama",
   "STMemoryBooks_AutoWords": "Had perkataan (0 = mati)",
@@ -1539,6 +1565,8 @@
   ,"STMemoryBooks_AutoRollbackBranchesDesc": "Apabila cabang atau checkpoint dibuka, Memory selepas mesej yang dikekalkan akan di-rollback. Salinan Memory Book yang berasingan diperlukan."
   ,"STMemoryBooks_AutoRollbackBranchCopyDisabled": "Rollback automatik untuk cabang atau checkpoint ini dilangkau kerana penyalinan Memory Book dimatikan."
   ,"STMemoryBooks_AutoRollbackBranchIsolation": "Rollback automatik cabang/checkpoint dilangkau kerana salinan berasingan bagi semua Memory Book aktif tidak dapat disahkan."
+  ,"STMemoryBooks_AutoRollbackBranchInterrupted": "Rollback automatik cabang/checkpoint terhenti selepas cubaan menyimpan. Pemulihan mungkin masih belum selesai."
+  ,"STMemoryBooks_BranchCopyRestoreRollbackBindings": "Rollback Memory Book bagi cabang ini belum selesai. Pulihkan pautan asal Memory Book untuk menyambung pemulihan."
   ,"STMemoryBooks_AutoRollbackDesc": "Apabila mesej yang dipadam membatalkan Memory yang telah diproses, gunakan tindakan rollback yang dipilih. Pemadaman Memory atau penggabungan tidak boleh dibuat asal."
   ,"STMemoryBooks_AutoRollbackUpdateLastProcessed": "Kemas kini ID mesej terakhir yang diproses"
   ,"STMemoryBooks_AutoRollbackDeleteLastMemory": "Padam Memory terakhir"
@@ -1555,7 +1583,7 @@
   ,"STMemoryBooks_AutoRollback_ConsolidationTitle": "Padam penggabungan bergantung?"
   ,"STMemoryBooks_AutoRollback_ConsolidationBody": "Rollback memerlukan penggabungan berikut dipadam dan sumber langsung sedia ada didayakan semula. Pemadaman Memory tidak boleh dibuat asal."
   ,"STMemoryBooks_AutoRollback_ConfirmDelete": "Padam dan rollback"
-  ,"STMemoryBooks_AutoRollback_Conflict": "Memory Book {{name}} berubah semasa rollback disediakan. Tiada perubahan lain dibuat."
+  ,"STMemoryBooks_AutoRollback_Conflict": "Rollback terhenti. Sesetengah perubahan mungkin telah disimpan. Semak Memory Book “{{name}}” dan sembang sebelum mencuba lagi."
   ,"STMemoryBooks_AutoRollback_CompensationFailed": "Pemulihan rollback turut gagal untuk: {{books}}. Pulihkan Memory Book ini daripada sandaran sebelum meneruskan."
   ,"STMemoryBooks_AutoRollback_Ambiguous": "Rollback menemui Memory tanpa metadata sembang/julat yang mencukupi: {{entries}}. Baiki metadata STMB_chatId, STMB_start dan STMB_end sebelum mencuba lagi."
   ,"STMemoryBooks_AutoRollback_LinkedIncomplete": "Rollback menemui salinan Memory terpaut yang tidak lengkap: {{details}}. Baiki metadata kanonik/pautan sebelum mencuba lagi."

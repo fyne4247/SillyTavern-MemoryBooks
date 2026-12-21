@@ -474,7 +474,7 @@ async function saveDoc(doc) {
 /**
  * Load document from server, creating or migrating it if missing/invalid
  */
-export async function loadSidePrompts() {
+export async function loadSidePrompts({ readOnly = false } = {}) {
     if (cachedDoc) return cachedDoc;
 
     let data = null;
@@ -487,12 +487,19 @@ export async function loadSidePrompts() {
         });
 
         if (!res.ok) {
+            if (readOnly && res.status === 404) return createBaseDoc();
+            if (readOnly) throw new Error('Could not load side prompts.');
             // Missing -> create base
             data = createBaseDoc();
             await saveDoc(data);
         } else {
             const text = await res.text();
             const parsed = JSON.parse(text);
+
+            if (readOnly) {
+                if (!validateSidePromptsFileV2(parsed)) throw new Error('Invalid side prompts file.');
+                return parsed;
+            }
 
             // If looks like old V1 -> migrate to V2
             if (looksLikeV1(parsed)) {
@@ -517,6 +524,7 @@ export async function loadSidePrompts() {
             }
         }
     } catch (e) {
+        if (readOnly) throw e;
         console.warn(`${MODULE_NAME}: ${translate('Error loading side prompts; creating base doc', 'STMemoryBooks_ErrorLoadingSidePrompts')}`, e);
         data = createBaseDoc();
         await saveDoc(data);
@@ -537,8 +545,8 @@ export async function firstRunInitIfMissing() {
 /**
  * List all templates (sorted by updatedAt desc)
  */
-export async function listTemplates() {
-    const data = await loadSidePrompts();
+export async function listTemplates(options = {}) {
+    const data = await loadSidePrompts(options);
     const list = Object.values(data.prompts);
     list.sort((a, b) => {
         const at = a.updatedAt || a.createdAt || '';
@@ -899,7 +907,7 @@ export async function collectSetRuntimeMacros(setKeyOrSet, commandRuntimeMacros 
  * Resolve a set to runnable side prompt items.
  */
 export async function resolveSetItemsForRun(setKey, commandRuntimeMacros = {}, options = {}) {
-    const data = await loadSidePrompts();
+    const data = await loadSidePrompts(options);
     const set = data.sets?.[setKey] || null;
     const allowUnresolved = !!options.allowUnresolved;
     const runnable = [];
@@ -916,11 +924,13 @@ export async function resolveSetItemsForRun(setKey, commandRuntimeMacros = {}, o
             continue;
         }
 
-        const runtimeMacros = {
+        // Closed chats resolve fields against their own persona and set values.
+        // Even checking for missing macros here would expand the open chat's variables.
+        const runtimeMacros = options.deferMacros ? { ...item.runtimeMacros } : {
             ...commandRuntimeMacros,
             ...resolveSetItemRuntimeMacros(item, commandRuntimeMacros),
         };
-        const missingRuntimeMacros = collectTemplateRuntimeMacros(tpl, runtimeMacros);
+        const missingRuntimeMacros = options.deferMacros ? [] : collectTemplateRuntimeMacros(tpl, runtimeMacros);
         if (missingRuntimeMacros.length > 0 && !allowUnresolved) {
             skipped.push({ reason: 'missing-macros', item, tpl, missingRuntimeMacros });
             continue;

@@ -105,7 +105,7 @@ function generateUniqueKey(baseName, existingOverrides) {
  * Loads overrides from the server
  * @returns {Promise<Object>} Overrides document
  */
-async function loadOverrides(settings = null) {
+async function loadOverrides(settings = null, { readOnly = false } = {}) {
     if (cachedOverrides) {
         return cachedOverrides;
     }
@@ -120,17 +120,21 @@ async function loadOverrides(settings = null) {
         });
 
         if (!response.ok) {
+            if (readOnly && response.status === 404) return { overrides: {} };
+            if (readOnly) throw new Error('Could not load summary prompts.');
             // File does not exist. Always create with built-ins (and migrate legacy custom prompts)
             mustWrite = true;
         } else {
             const text = await response.text();
             data = JSON.parse(text);
             if (!validatePromptsFile(data)) {
+                if (readOnly) throw new Error('Invalid summary prompts file.');
                 // Corrupt or invalid, overwrite with built-ins
                 mustWrite = true;
             }
         }
     } catch (error) {
+        if (readOnly) throw error;
         // On any error, create file
         mustWrite = true;
     }
@@ -309,8 +313,8 @@ export async function listPresets(settings = null) {
  * @param {string} key - Preset key
  * @returns {Promise<string>} Prompt text
  */
-export async function getPrompt(key, settings = null) {
-    const data = await loadOverrides(settings);
+export async function getPrompt(key, settings = null, options = {}) {
+    const data = await loadOverrides(settings, options);
 
     if (data.overrides[key]) {
         const p = data.overrides[key].prompt;
@@ -321,7 +325,7 @@ export async function getPrompt(key, settings = null) {
 
     // Fallback to built-in (localized)
     const builtIns = getBuiltInPresetPrompts();
-    return builtIns[key] || getDefaultPrompt();
+    return builtIns[key] || (options.readOnly ? '' : getDefaultPrompt());
 }
 
 /**

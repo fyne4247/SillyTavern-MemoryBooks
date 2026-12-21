@@ -6,9 +6,9 @@ import { extension_settings } from '../../../extensions.js';
 import { loadWorldInfo, world_names } from '../../../world-info.js';
 import { toReadableText } from './chatcompile.js';
 import { compileMessageRange } from './messageRange.js';
-import { getCurrentApiInfo, getUIModelSettings, getCurrentMemoryBooksContext, normalizeCompletionSource, resolveEffectiveConnectionFromProfile, clampInt, createStmbInFlightTask, isStmbStopError, getStmbStopEpoch, throwIfStmbStopped } from './utils.js';
+import { getCurrentApiInfo, getUIModelSettings, getCurrentMemoryBooksContext, normalizeCompletionSource, resolveEffectiveConnectionFromProfile, clampInt, createStmbInFlightTask, isStmbStopError, getStmbStopEpoch, throwIfStmbStopped, estimateTokens } from './utils.js';
 import { appendAdditionalContextSection, applySelectedRegex, assertProviderDidNotTruncate, requestCompletion } from './stmemory.js';
-import { findSetByName, getTemplate, listByTrigger, findTemplateByName, resolveSetItemsForRun } from './sidePromptsManager.js';
+import { findSetByName, getTemplate, listByTrigger, listTemplates, findTemplateByName, resolveSetItemsForRun } from './sidePromptsManager.js';
 import { upsertLorebookEntryByTitle, upsertLorebookEntriesBatch } from './addlore.js';
 import { fetchPreviousSummaries, showMemoryPreviewPopup } from './confirmationPopup.js';
 import { t as __st_t_tag, translate } from '../../../i18n.js';
@@ -236,9 +236,15 @@ async function resolveSidePromptAdditionalContextEntries(tpl) {
     return { ...resolved, source: mode === 'fixed' ? 'fixed' : 'chat' };
 }
 
+// A detached branch passes a renderer that has no access to the open chat.
+// Normal runs continue to use SillyTavern's macro environment.
+function renderField(value, macros) {
+    return typeof macros === 'function' ? macros(value) : applySidePromptMacros(value, macros);
+}
+
 function buildPrompt(templatePrompt, priorContent, compiledScene, responseFormat, previousSummaries = [], runtimeMacros = {}, additionalContextEntries = []) {
     const parts = [];
-    parts.push(applySidePromptMacros(templatePrompt, runtimeMacros));
+    parts.push(renderField(templatePrompt, runtimeMacros));
     if (priorContent && String(priorContent).trim()) {
         parts.push(`\n${translate(
             '=== PRIOR ENTRY ===',
@@ -290,7 +296,7 @@ function buildPrompt(templatePrompt, priorContent, compiledScene, responseFormat
             '=== RESPONSE FORMAT ===',
             'STMemoryBooks_PromptFrame_SideResponseFormatStart',
         )}\n`);
-        parts.push(applySidePromptMacros(responseFormat, runtimeMacros).trim());
+        parts.push(renderField(responseFormat, runtimeMacros).trim());
     }
     const finalPrompt = parts.join('');
 
@@ -541,7 +547,7 @@ function resolveLorebookEntryKeywords(lbs, runtimeMacros = {}) {
         return [];
     }
 
-    const resolved = applySidePromptMacros(rawTemplate, runtimeMacros);
+    const resolved = renderField(rawTemplate, runtimeMacros);
     const keywords = [];
     const seen = new Set();
 
@@ -600,7 +606,7 @@ function getResolvedSidePromptTitleBase(tpl, runtimeMacros = {}) {
         return fallbackBase;
     }
 
-    const resolved = applySidePromptMacros(overrideRaw, runtimeMacros).trim();
+    const resolved = renderField(overrideRaw, runtimeMacros).trim();
     return resolved || fallbackBase;
 }
 
@@ -767,6 +773,20 @@ function createSidePromptRegenerationMetadataFactory(tpl, priorContent, compiled
         compiledScene,
         runtimeMacros,
     );
+}
+
+function reportMetadata(tpl, priorContent, compiledScene, runtimeMacros) {
+    const end = compiledScene?.metadata?.sceneEnd ?? null;
+    const now = new Date().toISOString();
+    return {
+        metadataUpdates: {
+            [`STMB_sp_${tpl.key}_lastMsgId`]: end,
+            [`STMB_sp_${tpl.key}_lastRunAt`]: now,
+            STMB_tracker_lastMsgId: end,
+            STMB_tracker_lastRunAt: now,
+        },
+        metadataFactory: createSidePromptRegenerationMetadataFactory(tpl, priorContent, compiledScene, runtimeMacros),
+    };
 }
 
 /**
@@ -1172,18 +1192,7 @@ async function executeQueuedSidePromptJob(job, context) {
                 defaults: payload.defaults,
                 entryOverrides: payload.entryOverrides,
                 sidePromptHistory: payload.sidePromptHistory,
-                metadataUpdates: {
-                    [`STMB_sp_${tpl.key}_lastMsgId`]: payload.compiledScene?.metadata?.sceneEnd ?? null,
-                    [`STMB_sp_${tpl.key}_lastRunAt`]: new Date().toISOString(),
-                    STMB_tracker_lastMsgId: payload.compiledScene?.metadata?.sceneEnd ?? null,
-                    STMB_tracker_lastRunAt: new Date().toISOString(),
-                },
-                metadataFactory: createSidePromptRegenerationMetadataFactory(
-                    tpl,
-                    payload.priorContent,
-                    payload.compiledScene,
-                    payload.runtimeMacros,
-                ),
+                ...reportMetadata(tpl, payload.priorContent, payload.compiledScene, payload.runtimeMacros),
                 refreshEditor: getStmbChatKey(job.chatRef) === getStmbChatKey()
                     && extension_settings?.STMemoryBooks?.moduleSettings?.refreshEditor !== false,
             },
@@ -1402,9 +1411,9 @@ function parseManualRange(range) {
  * The side prompts for the current chat that run on a trigger ('onInterval' or 'onAfterMemory'):
  * the items of its automatic side prompt set, or else every enabled template with that trigger.
  */
-async function resolveAutomaticRunItems(trigger) {
-    const sceneContext = getCurrentMemoryBooksContext();
-    const sceneMarkers = getSceneMarkers() || {};
+async function resolveAutomaticRunItems(trigger, branch = null) {
+    const sceneContext = branch ? { isGroupChat: false } : getCurrentMemoryBooksContext();
+    const sceneMarkers = branch ? branch.markers : getSceneMarkers() || {};
     const moduleSettings = extension_settings?.STMemoryBooks?.moduleSettings || {};
     const { setKey: selectedSetKey } = resolveAutomaticSidePromptSet(
         sceneMarkers,
@@ -1412,11 +1421,18 @@ async function resolveAutomaticRunItems(trigger) {
         sceneContext,
     );
     if (selectedSetKey) {
-        const resolvedSet = await resolveSetItemsForRun(selectedSetKey, {}, { allowUnresolved: false });
+        const resolvedSet = await resolveSetItemsForRun(selectedSetKey, {}, {
+            allowUnresolved: false, deferMacros: !!branch, readOnly: !!branch,
+        });
         const skipped = getAutomaticSetSkippedItems(resolvedSet.skipped, trigger);
+        if (branch) branch.skipped += skipped.length;
         logSkippedSetItems(skipped, trigger);
         if (!resolvedSet.set) return [];
         return filterAutomaticSidePromptSetItems(resolvedSet.runnable, trigger);
+    }
+    if (branch) {
+        const items = (await listTemplates({ readOnly: true })).map(tpl => ({ tpl, runtimeMacros: {} }));
+        return filterAutomaticSidePromptSetItems(items, trigger);
     }
     const enabled = await listByTrigger(trigger);
     return (enabled || []).map(tpl => ({
@@ -2331,18 +2347,94 @@ export async function runSidePrompt(args) {
  * The side prompts a catch-up without a name covers: the chat's interval side prompts, then its
  * after-memory side prompts, each once.
  */
-async function resolveCatchupRunItems() {
+async function resolveCatchupRunItems(branch = null) {
     const items = [];
     const seen = new Set();
     for (const trigger of ['onInterval', 'onAfterMemory']) {
-        for (const item of await resolveAutomaticRunItems(trigger)) {
-            const key = `${item.tpl?.key || item.tpl?.name}\u0000${JSON.stringify(item.runtimeMacros || {})}`;
+        for (const item of await resolveAutomaticRunItems(trigger, branch)) {
+            const key = JSON.stringify([item.tpl?.key || item.tpl?.name, item.runtimeMacros || {},
+                branch && item.tpl?.settings?.lorebook?.entryTitleOverride]);
             if (seen.has(key)) continue;
             seen.add(key);
             items.push({ ...item, catchupTrigger: trigger });
         }
     }
     return items;
+}
+
+/** Resolve the target branch's own set, profile, macros and report history without selecting its chat. */
+export async function branchReportRecipes(chat, profile, loadContext, expand) {
+    const markers = chat.meta.STMemoryBooks || {};
+    const branch = { markers, skipped: 0 };
+    const reports = [];
+    const titles = new Set();
+    for (const item of await resolveCatchupRunItems(branch)) {
+        const { tpl, catchupTrigger } = item;
+        let runtimeMacros, title, render, context;
+        try {
+            runtimeMacros = Object.fromEntries(Object.entries(item.runtimeMacros).map(([k, v]) => [k, expand(String(v))]));
+            render = text => expand(text, runtimeMacros);
+            title = getUnifiedSidePromptTitle(tpl, render);
+            render(tpl.prompt);
+            render(tpl.responseFormat);
+            render(tpl.settings?.lorebook?.entryKeywords);
+            const config = tpl.settings?.additionalContext;
+            context = config?.enabled
+                ? await loadContext(config.mode === 'fixed' ? config.contextSettingKey : markers.contextSettingKey) : [];
+        } catch {
+            branch.skipped++;
+            continue;
+        }
+        const override = markers.sidePromptLorebookOverrides?.[tpl.key];
+        const target = String(override || tpl.settings?.lorebook?.targetLorebookName || '').trim();
+        const rawIndex = tpl.settings?.overrideProfileIndex;
+        const idx = Number(rawIndex);
+        const useOverride = !!tpl.settings?.overrideProfileEnabled;
+        const interval = catchupTrigger === 'onInterval' ? Math.floor(Number(tpl.triggers?.onInterval?.visibleMessages)) : null;
+        if ((target && target !== '__memory__' && target !== chat.name) || titles.has(title) ||
+            (interval !== null && !(Number.isSafeInteger(interval) && interval > 0)) ||
+            hasActiveStmbSidePromptLane(getStmbChatKey(chat.ref), chat.name, title) ||
+            (useOverride && (!String(rawIndex ?? '').trim() || !Number.isInteger(idx) ||
+                !extension_settings.STMemoryBooks.profiles?.[idx]))) {
+            branch.skipped++;
+            continue;
+        }
+        const history = getSidePromptHistory(tpl, render,
+            catchupTrigger === 'onAfterMemory' ? ['plotpoints', 'scoreboard'] : ['tracker'], chat.ref);
+        const conn = useOverride ? resolveSidePromptConnection(null, { overrideProfileIndex: idx }) : resolveSidePromptConnection(profile);
+        titles.add(title);
+        reports.push({
+            title, tpl, runtimeMacros, render, history, interval, conn, context, includeHidden: !interval,
+            profileName: useOverride ? extension_settings.STMemoryBooks.profiles[idx].name : profile.name,
+            previous: clampInt(tpl.settings?.previousMemoriesCount ?? 0, 0, 7),
+            identity: { tpl, runtimeMacros, interval, context, profile: useOverride ? idx : profile.profileKey || profile.name },
+        });
+    }
+    return { reports, skipped: branch.skipped };
+}
+
+export async function generateBranchReport(recipe, scene, { prior, previous }, { check, request, chatKey, tokenWarningThreshold }) {
+    const { tpl, conn, render, context } = recipe;
+    const prompt = buildPrompt(tpl.prompt, prior, scene, tpl.responseFormat, previous, render, context);
+    if ((await estimateTokens(prompt)).total > tokenWarningThreshold) {
+        throw Object.assign(new Error('threshold'), { backfillReason: 'threshold' });
+    }
+    check();
+    const generate = text => request(signal => runLLM(text, conn, { signal }));
+    const original = await generate(prompt);
+    check();
+    if (!String(original || '').trim()) throw new Error('Blank side prompt response');
+    return autoCompactOutput({ original, tpl, chatKey, generate, check, additionalRun: true });
+}
+
+export function stageBranchReport(chat, op, { prior }, content) {
+    const { tpl, title, history, runtimeMacros } = op.recipe;
+    const scene = { metadata: { sceneStart: op.start, sceneEnd: op.end, chatId: chat.file } };
+    return upsertLorebookEntryByTitle(chat.name, chat.data, title, content, {
+        ...makeUpsertParamsFromLorebook(getEffectiveLorebookSettingsForTemplate(tpl), op.recipe.render),
+        ...reportMetadata(tpl, prior, scene, runtimeMacros),
+        sidePromptHistory: history, stageOnly: true,
+    });
 }
 
 /**

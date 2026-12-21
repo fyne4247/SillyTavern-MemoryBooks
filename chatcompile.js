@@ -22,9 +22,10 @@ const MODULE_NAME = 'STMemoryBooks-ChatCompile';
  * @param {string} sceneRequest.characterName - Character name
  * @param {Object} [options] - Compilation options
  * @param {boolean} [options.includeHiddenMessages=false] - Include messages that are currently hidden
+ * @param {Array} [options.sourceMessages] - Detached transcript for a single-character branch
  * @returns {Object} Compiled scene data
  */
-export function compileScene(sceneRequest, { includeHiddenMessages = false, messageIndices = null } = {}) {
+export function compileScene(sceneRequest, { includeHiddenMessages = false, messageIndices = null, sourceMessages = chat } = {}) {
     const { sceneStart, sceneEnd, chatId, characterName } = sceneRequest;
     
     // Validate input parameters
@@ -36,27 +37,27 @@ export function compileScene(sceneRequest, { includeHiddenMessages = false, mess
         throw new Error(translate('Start message cannot be greater than end message', 'chatcompile.errors.startGreaterThanEnd'));
     }
 
-    if (sceneStart < 0 || sceneEnd >= chat.length) {
-        throw new Error(__st_t_tag`Message IDs out of bounds: ${sceneStart}-${sceneEnd} (0-${chat.length - 1})`);
+    if (sceneStart < 0 || sceneEnd >= sourceMessages.length) {
+        throw new Error(__st_t_tag`Message IDs out of bounds: ${sceneStart}-${sceneEnd} (0-${sourceMessages.length - 1})`);
     }
     
     // Extract and format messages in range
     const sceneMessages = [];
     const participantFilterNames = new Set();
     const presentCharacterNames = new Set();
-    const groupParticipantResolver = createGroupParticipantResolver();
+    const groupParticipantResolver = sourceMessages === chat ? createGroupParticipantResolver() : null;
     let hiddenMessagesSkipped = 0;
     let skippedMessageCount = 0;
     
     if (messageIndices !== null && (!Array.isArray(messageIndices) || messageIndices.length === 0
-        || messageIndices.some(i => !Number.isInteger(i) || i < sceneStart || i > sceneEnd || !chat[i]))) {
+        || messageIndices.some(i => !Number.isInteger(i) || i < sceneStart || i > sceneEnd || !sourceMessages[i]))) {
         throw new Error('Invalid selected message indices');
     }
     const indices = messageIndices === null ? null : [...new Set(messageIndices)].sort((a, b) => a - b);
     const requestedCount = indices ? indices.length : sceneEnd - sceneStart + 1;
     for (let offset = 0; offset < requestedCount; offset++) {
         const i = indices ? indices[offset] : sceneStart + offset;
-        const message = chat[i];
+        const message = sourceMessages[i];
         
         // Handle missing messages gracefully
         if (!message) {
@@ -115,8 +116,8 @@ export function compileScene(sceneRequest, { includeHiddenMessages = false, mess
         hiddenMessagesSkipped,
         messagesSkipped: skippedMessageCount,
         compiledAt: new Date().toISOString(),
-        totalChatLength: chat.length,
-        userName: name1 || translate('User', 'chatcompile.defaults.user')
+        totalChatLength: sourceMessages.length,
+        userName: sceneRequest.userName || name1 || translate('User', 'chatcompile.defaults.user')
     };
 
     if (participantFilterNames.size > 0) {
@@ -131,7 +132,7 @@ export function compileScene(sceneRequest, { includeHiddenMessages = false, mess
         messages: sceneMessages
     };
     // Keep detected participants until the operation applies its captured policy.
-    metadata.groupChatPolicy = getCurrentMemoryBooksContext().groupChatPolicy;
+    metadata.groupChatPolicy = sourceMessages === chat ? getCurrentMemoryBooksContext().groupChatPolicy : {};
     
     // Validate that we have at least some visible messages
     if (sceneMessages.length === 0) {

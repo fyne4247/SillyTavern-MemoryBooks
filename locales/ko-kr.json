@@ -335,6 +335,7 @@
   "STMemoryBooks_BranchCopyCreateFailed": "메모리 북 복사본 “{{name}}”이 생성되지 않았습니다.",
   "STMemoryBooks_BranchCopyWorking": "브랜치 메모리 북을 복사하고 있습니다. 완료될 때까지 채팅을 전환하지 마세요.",
   "STMemoryBooks_BranchCopyChatChanged": "활성 채팅이 변경되어 브랜치 메모리 북 복사를 중단했습니다.",
+  "STMemoryBooks_BranchCopySourceConflict": "이 탭의 메모리 북이 저장된 버전과 달라 브랜치 복사를 일시 중지했습니다. 저장하지 않은 변경 사항을 안전한 곳에 복사한 뒤 이 페이지를 새로고침하고 다시 시도하세요.",
   "STMemoryBooks_LorebookNameTemplate": "로어북 이름 템플릿:",
   "STMemoryBooks_LorebookNameTemplateDesc": "자동 생성된 로어북 이름의 템플릿입니다. {{char}}, {{user}}, {{chat}} 플레이스홀더를 지원합니다.",
   "STMemoryBooks_LorebookNameTemplatePlaceholder": "LTM - {{char}} - {{chat}}",
@@ -1291,6 +1292,31 @@
   "STMemoryBooks_Jobs_Pause": "일시 정지",
   "STMemoryBooks_Jobs_Resume": "재개",
   "STMemoryBooks_Jobs_ResumeAll": "모두 재개",
+  "STMemoryBooks_Backfill_Title": "브랜치 일괄 채우기",
+  "STMemoryBooks_Backfill_Help": "관련 채팅에서 누락된 메모리와 사이드 프롬프트를 미리 보고 채웁니다.",
+  "STMemoryBooks_Backfill_Interval": "메모리당 메시지 수",
+  "STMemoryBooks_Backfill_Mode": "both, memories, sideprompts 중 하나를 사용하세요.",
+  "STMemoryBooks_Backfill_Both": "메모리와 사이드 프롬프트",
+  "STMemoryBooks_Backfill_Memories": "메모리만",
+  "STMemoryBooks_Backfill_Update": "미리 보기 업데이트",
+  "STMemoryBooks_Backfill_Scan": "관련 채팅을 찾는 중…",
+  "STMemoryBooks_Backfill_Counts": "메모리 {{memories}}개 · 사이드 프롬프트 실행 {{reports}}회",
+  "STMemoryBooks_Backfill_Total": "선택한 채팅 {{chats}}개 · 저장 예정 {{count}}건",
+  "STMemoryBooks_Backfill_Copy": "별도 사본",
+  "STMemoryBooks_Backfill_Skipped": "숨겨진 구간 {{hidden}}개와 보호되었거나 사용할 수 없는 사이드 프롬프트 {{reports}}개를 건너뛰었습니다.",
+  "STMemoryBooks_Backfill_Confirm": "선택한 채팅에서 압축을 위한 추가 요청을 포함해 유료 AI 요청이 발생할 수 있습니다. 결과는 개별 미리 보기 없이 저장됩니다. 각 채팅을 열면 새 메모리 북이 연결됩니다.",
+  "STMemoryBooks_Backfill_Start": "채우기 시작",
+  "STMemoryBooks_Backfill_Stop": "중지",
+  "STMemoryBooks_Backfill_Stopped": "채우기를 중지했습니다.",
+  "STMemoryBooks_Backfill_Result": "{{total}}건 중 {{completed}}건 저장 · {{generated}}건 생성 · {{shared}}건 재사용",
+  "STMemoryBooks_Backfill_Resume": "채팅을 다시 열고 재실행하면 나머지 부분을 채울 수 있습니다. 저장된 항목은 유지됩니다.",
+  "STMemoryBooks_Backfill_Locked": "내레이터 모드가 꺼져 있고 메모리 북이 잠겨 있지 않은 일대일 채팅을 여세요.",
+  "STMemoryBooks_Backfill_Busy": "대기 중인 작업을 완료한 후 채우기를 시작하세요.",
+  "STMemoryBooks_Backfill_Changed": "채팅이나 로어북이 변경되었습니다. 편집 내용을 저장하고 미리 보기를 업데이트하세요.",
+  "STMemoryBooks_Backfill_Book": "이 로어북의 소유자나 기록을 확인할 수 없습니다.",
+  "STMemoryBooks_Backfill_Profile": "프로필, 프롬프트 매크로, 페르소나 및 컨텍스트 설정을 확인하세요.",
+  "STMemoryBooks_Backfill_Threshold": "프롬프트가 너무 깁니다. 간격을 줄이거나 컨텍스트를 줄이세요.",
+  "STMemoryBooks_Backfill_Error": "읽기, 생성 또는 저장에 실패했습니다. 연결을 확인하고 다시 시도하세요.",
   "STMemoryBooks_AutoSettings": "자동 압축 설정",
   "STMemoryBooks_AutoInherited": "공통 설정 사용 중",
   "STMemoryBooks_AutoWords": "단어 수 제한(0 = 끔)",
@@ -1539,6 +1565,8 @@
   ,"STMemoryBooks_AutoRollbackBranchesDesc": "브랜치 또는 체크포인트를 열면 유지된 메시지 이후의 메모리를 롤백합니다. 독립적인 Memory Book 사본이 필요합니다."
   ,"STMemoryBooks_AutoRollbackBranchCopyDisabled": "Memory Book 복사가 꺼져 있어 이 브랜치 또는 체크포인트의 자동 롤백을 건너뛰었습니다."
   ,"STMemoryBooks_AutoRollbackBranchIsolation": "활성 Memory Book 전체의 독립 사본을 확인할 수 없어 브랜치/체크포인트 자동 롤백을 건너뛰었습니다."
+  ,"STMemoryBooks_AutoRollbackBranchInterrupted": "저장을 시도한 후 브랜치/체크포인트 자동 롤백이 중단되었습니다. 복구가 아직 완료되지 않았을 수 있습니다."
+  ,"STMemoryBooks_BranchCopyRestoreRollbackBindings": "이 브랜치의 Memory Book 롤백이 완료되지 않았습니다. 복구를 계속하려면 기존 Memory Book 연결을 복원하세요."
   ,"STMemoryBooks_AutoRollbackDesc": "삭제된 메시지로 인해 처리된 메모리가 무효화되면 선택한 롤백 작업을 적용합니다. 메모리 또는 통합 삭제는 되돌릴 수 없습니다."
   ,"STMemoryBooks_AutoRollbackUpdateLastProcessed": "마지막으로 처리한 메시지 ID 업데이트"
   ,"STMemoryBooks_AutoRollbackDeleteLastMemory": "마지막 메모리 삭제"
@@ -1555,7 +1583,7 @@
   ,"STMemoryBooks_AutoRollback_ConsolidationTitle": "종속 통합을 삭제하시겠습니까?"
   ,"STMemoryBooks_AutoRollback_ConsolidationBody": "롤백하려면 다음 통합을 삭제하고 기존 직접 소스를 다시 활성화해야 합니다. 메모리 삭제는 되돌릴 수 없습니다."
   ,"STMemoryBooks_AutoRollback_ConfirmDelete": "삭제하고 롤백"
-  ,"STMemoryBooks_AutoRollback_Conflict": "롤백을 준비하는 동안 Memory Book {{name}}이(가) 변경되었습니다. 그 밖의 변경은 적용되지 않았습니다."
+  ,"STMemoryBooks_AutoRollback_Conflict": "롤백이 중단되었습니다. 일부 변경 사항이 이미 저장되었을 수 있습니다. 다시 시도하기 전에 Memory Book “{{name}}” 및 채팅을 확인하세요."
   ,"STMemoryBooks_AutoRollback_CompensationFailed": "다음 책의 롤백 복구도 실패했습니다: {{books}}. 계속하기 전에 해당 Memory Book을 백업에서 복원하세요."
   ,"STMemoryBooks_AutoRollback_Ambiguous": "채팅/범위 메타데이터가 충분하지 않은 메모리를 발견했습니다: {{entries}}. STMB_chatId, STMB_start, STMB_end 메타데이터를 복구한 후 다시 시도하세요."
   ,"STMemoryBooks_AutoRollback_LinkedIncomplete": "불완전하게 연결된 메모리 사본을 발견했습니다: {{details}}. 정규/연결 메타데이터를 복구한 후 다시 시도하세요."

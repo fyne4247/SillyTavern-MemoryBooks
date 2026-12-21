@@ -940,6 +940,11 @@ function trimRecentHistory(store) {
 }
 
 // Only fence provider calls. Approval dialogs and lorebook writes have no deadline.
+/** Standalone branch runs use the same cancellation and per-request timeout as queued runs. */
+export function requestWithStmbTimeout(signal, work) {
+    return queueRequest({ abortController: { signal } }, work);
+}
+
 async function queueRequest(job, work) {
     const minutes = clampInt(getStmbModuleSettings().queueTimeoutMinutes, 0, 1440);
     const controller = new AbortController();

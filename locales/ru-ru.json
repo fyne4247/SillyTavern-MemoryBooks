@@ -336,6 +336,7 @@
   "STMemoryBooks_BranchCopyCreateFailed": "Копия Книги Памяти «{{name}}» не создана.",
   "STMemoryBooks_BranchCopyWorking": "Книги Памяти для ветки копируются. Не переключайте чат до завершения операции.",
   "STMemoryBooks_BranchCopyChatChanged": "Копирование Книг Памяти для ветки остановлено, поскольку активный чат изменился.",
+  "STMemoryBooks_BranchCopySourceConflict": "Копирование ветки приостановлено, так как Книга Памяти в этой вкладке отличается от сохранённой версии. Скопируйте несохранённые изменения в надёжное место, затем перезагрузите страницу и повторите попытку.",
   "STMemoryBooks_LorebookNameTemplate": "Шаблон имени Лорбука:",
   "STMemoryBooks_LorebookNameTemplateDesc": "Шаблон для автоматически создаваемых имен лорбуков. Поддерживает плейсхолдеры {{char}}, {{user}}, {{chat}}.",
   "STMemoryBooks_LorebookNameTemplatePlaceholder": "LTM - {{char}} - {{chat}}",
@@ -1291,6 +1292,31 @@
   "STMemoryBooks_Jobs_Pause": "Приостановить",
   "STMemoryBooks_Jobs_Resume": "Продолжить",
   "STMemoryBooks_Jobs_ResumeAll": "Продолжить все",
+  "STMemoryBooks_Backfill_Title": "Заполнение веток",
+  "STMemoryBooks_Backfill_Help": "Проверьте и заполните пропуски в памяти и боковых промтах связанных чатов.",
+  "STMemoryBooks_Backfill_Interval": "Сообщений на одно воспоминание",
+  "STMemoryBooks_Backfill_Mode": "Используйте both, memories или sideprompts.",
+  "STMemoryBooks_Backfill_Both": "Память и боковые промты",
+  "STMemoryBooks_Backfill_Memories": "Только память",
+  "STMemoryBooks_Backfill_Update": "Обновить предпросмотр",
+  "STMemoryBooks_Backfill_Scan": "Поиск связанных чатов…",
+  "STMemoryBooks_Backfill_Counts": "Записи памяти ({{memories}}) · Запуски боковых промтов ({{reports}})",
+  "STMemoryBooks_Backfill_Total": "Выбрано чатов ({{chats}}) · Запланировано сохранений ({{count}})",
+  "STMemoryBooks_Backfill_Copy": "Отдельная копия",
+  "STMemoryBooks_Backfill_Skipped": "Пропущены скрытые диапазоны ({{hidden}}), а также защищённые или недоступные боковые промты ({{reports}}).",
+  "STMemoryBooks_Backfill_Confirm": "Для выбранных чатов возможны платные запросы к ИИ, включая дополнительные запросы на сжатие. Каждый результат сохраняется без отдельного предпросмотра. Новые Книги Памяти привязываются при открытии соответствующего чата.",
+  "STMemoryBooks_Backfill_Start": "Начать заполнение",
+  "STMemoryBooks_Backfill_Stop": "Остановить",
+  "STMemoryBooks_Backfill_Stopped": "Заполнение остановлено.",
+  "STMemoryBooks_Backfill_Result": "Сохранено {{completed}} из {{total}} · Создано {{generated}} · Использовано повторно {{shared}}",
+  "STMemoryBooks_Backfill_Resume": "Снова откройте чат и повторите запуск, чтобы заполнить оставшиеся пропуски. Сохранённые записи останутся на месте.",
+  "STMemoryBooks_Backfill_Locked": "Откройте чат с одним персонажем без режима рассказчика и без заблокированной Книги Памяти.",
+  "STMemoryBooks_Backfill_Busy": "Завершите ожидающие задачи перед заполнением веток.",
+  "STMemoryBooks_Backfill_Changed": "Чат или лорбук изменился. Сохраните правки и обновите предпросмотр.",
+  "STMemoryBooks_Backfill_Book": "Не удалось проверить принадлежность или историю этого лорбука.",
+  "STMemoryBooks_Backfill_Profile": "Проверьте профиль, макросы промта, персону и настройки контекста.",
+  "STMemoryBooks_Backfill_Threshold": "Промт слишком длинный. Сократите интервал или объём контекста.",
+  "STMemoryBooks_Backfill_Error": "Ошибка чтения, генерации или сохранения. Проверьте подключение и повторите попытку.",
   "STMemoryBooks_AutoSettings": "Настройки автосжатия",
   "STMemoryBooks_AutoInherited": "Используются общие настройки",
   "STMemoryBooks_AutoWords": "Лимит слов (0 = выкл.)",
@@ -1539,6 +1565,8 @@
   ,"STMemoryBooks_AutoRollbackBranchesDesc": "При открытии ветки или контрольной точки откатываются Memories после сохранённых сообщений. Для этого нужны отдельные копии Memory Books."
   ,"STMemoryBooks_AutoRollbackBranchCopyDisabled": "Автооткат для этой ветки или контрольной точки пропущен, поскольку копирование Memory Books отключено."
   ,"STMemoryBooks_AutoRollbackBranchIsolation": "Автооткат ветки/контрольной точки пропущен: не удалось проверить отдельные копии всех активных Memory Books."
+  ,"STMemoryBooks_AutoRollbackBranchInterrupted": "Автооткат ветки или контрольной точки остановлен после попытки сохранения. Возможно, восстановление ещё не завершено."
+  ,"STMemoryBooks_BranchCopyRestoreRollbackBindings": "Откат Memory Books в этой ветке не завершён. Восстановите исходные привязки Memory Books, чтобы продолжить восстановление."
   ,"STMemoryBooks_AutoRollbackDesc": "Если удалённые сообщения делают уже обработанные воспоминания недействительными, применяются выбранные действия отката. Удаление воспоминаний или консолидаций необратимо."
   ,"STMemoryBooks_AutoRollbackUpdateLastProcessed": "Обновить ID последнего обработанного сообщения"
   ,"STMemoryBooks_AutoRollbackDeleteLastMemory": "Удалить последнее воспоминание"
@@ -1555,7 +1583,7 @@
   ,"STMemoryBooks_AutoRollback_ConsolidationTitle": "Удалить зависимые консолидации?"
   ,"STMemoryBooks_AutoRollback_ConsolidationBody": "Для отката необходимо удалить следующие консолидации и снова включить их существующие прямые источники. Удаление воспоминаний необратимо."
   ,"STMemoryBooks_AutoRollback_ConfirmDelete": "Удалить и откатить"
-  ,"STMemoryBooks_AutoRollback_Conflict": "Memory Book {{name}} изменился во время подготовки отката. Других изменений не внесено."
+  ,"STMemoryBooks_AutoRollback_Conflict": "Откат остановлен. Часть изменений уже могла сохраниться. Перед повторной попыткой проверьте Memory Book «{{name}}» и чат."
   ,"STMemoryBooks_AutoRollback_CompensationFailed": "Восстановление после отката также не удалось для: {{books}}. Восстановите эти Memory Books из резервной копии, прежде чем продолжить."
   ,"STMemoryBooks_AutoRollback_Ambiguous": "Откат обнаружил воспоминания без достаточных метаданных чата/диапазона: {{entries}}. Исправьте метаданные STMB_chatId, STMB_start и STMB_end и повторите попытку."
   ,"STMemoryBooks_AutoRollback_LinkedIncomplete": "Откат обнаружил неполные связанные копии памяти: {{details}}. Исправьте канонические метаданные/метаданные связей и повторите попытку."

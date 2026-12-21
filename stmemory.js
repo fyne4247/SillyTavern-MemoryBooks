@@ -1650,11 +1650,13 @@ async function buildPrompt(compiledScene, profile) {
         ...getGroupMemoryProfile(profile || {}, {}, metadata),
         stmbPromptTarget: metadata?.stmbPromptTarget || profile?.stmbPromptTarget || '',
     };
-    const systemPrompt = await getEffectivePrompt(promptProfile);
+    const systemPrompt = compiledScene.branchSystemPrompt ?? await getEffectivePrompt(promptProfile);
     
     // Use substituteParams to allow for standard macros like {{char}} and {{user}}
     const groupName = metadata.groupName || metadata.characterName || '';
-    const processedSystemPrompt = substituteParams(systemPrompt, metadata.userName, metadata.characterName)
+    // Detached branches resolve their own names. Expanding active-chat macros
+    // here could introduce events or variables from a different continuation.
+    const processedSystemPrompt = compiledScene.branchSystemPrompt ?? substituteParams(systemPrompt, metadata.userName, metadata.characterName)
         .replace(/\{\{\s*group\s*\}\}/gi, () => groupName);
     
     // Build scene text for user prompt

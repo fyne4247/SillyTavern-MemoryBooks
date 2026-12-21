@@ -192,10 +192,10 @@ export async function listContextSettings() {
     return list;
 }
 
-export async function getContextSetting(key) {
+export async function getContextSetting(key, options = {}) {
     const normalizedKey = String(key || '').trim();
     if (!normalizedKey || normalizedKey === CONTEXT_NONE_KEY) return null;
-    const data = await loadContextSettings();
+    const data = await loadContextSettings(options);
     return data.settings?.[normalizedKey] || null;
 }
 
@@ -316,7 +316,7 @@ export async function resolveContextEntryRows(refs) {
     return rows;
 }
 
-export async function resolveContextSettingEntriesFromRefs(refs) {
+export async function resolveContextSettingEntriesFromRefs(refs, load = loadWorldInfo) {
     const normalized = normalizeAdditionalContextEntries(refs);
     if (normalized.length === 0) return { entries: [], skipped: [] };
 
@@ -330,7 +330,7 @@ export async function resolveContextSettingEntriesFromRefs(refs) {
                 continue;
             }
             if (!cache.has(ref.lorebookName)) {
-                cache.set(ref.lorebookName, await loadWorldInfo(ref.lorebookName));
+                cache.set(ref.lorebookName, await load(ref.lorebookName));
             }
             const entry = getLorebookEntryByUid(cache.get(ref.lorebookName), ref.uid);
             if (!entry) {

@@ -573,6 +573,32 @@ The messages must match from the beginning through the end of the saved range, i
 
 Open the destination chat to bind its new book and advance its memory boundary through contiguous ranges. A manually set boundary stays in place. Catch-up leaves overlapping memories, independently edited reports and books with uncertain ownership alone. Side prompts with a separate target book stay in that book. A failed branch write does not undo the source result. Check a branch before resuming there. This option copies new catch-up results only. It does not backfill the unique continuation of another branch.
 
+### 8.9 Automatically fill the whole branch family
+
+Open a saved one-on-one chat and choose **Branch backfill** in Memory Books, or run one of these commands.
+
+```text
+/stmb-backfill
+/stmb-backfill interval=20 mode=both
+/stmb-backfill mode=memories
+/stmb-backfill mode=sideprompts
+```
+
+1. Review the related chats, profiles, destination books and planned saves. The preview reads other chats for this character without switching chats or sending their contents to the model. A shared greeting alone needs an explicit branch link. TimelinesPlus is optional.
+2. Choose which chats to include. The default interval comes from Automatic Memories. Change **Messages per memory** or **Mode** and select **Update preview** to recalculate. The interval applies to memories. Interval side prompts use their own settings.
+3. Choose **Start backfill** once to process all selected chats, including each unique continuation. This authorizes generation and saving without further previews. Model requests can cost money. Planned saves include shared results and independent copies. Compaction or provider retries can add requests.
+4. Keep the chat open and avoid editing the selected chats or books during the run. **Stop** cancels this run. `/stmb-stop` stops all Memory Books generation. Open each other chat to attach its new book. Closed chat files are left untouched.
+
+**How sharing works.** With an interval of 20 and a fork at message ID 112, both branches can use one result for IDs 80–99. Each gets its own result for 100–119 and later ranges. Reuse requires matching history through the end of the range, compatible settings and the same earlier context. A shared book is copied only when its ownership and history can be verified. The original remains intact.
+
+**What gets filled.** Memory Books fills gaps between saved memories, including a shorter final range. A manually set boundary excludes earlier messages. Hidden messages follow **Unhide hidden messages for memory generation** during compilation without changing chat visibility. Fully hidden ranges are skipped when that setting is off. The run does not hide messages afterward. Earlier memories are the only ones used for previous-memory context.
+
+In `both` mode, after-memory side prompts follow saved and newly created memory ranges. In `sideprompts` mode they use saved ranges only. Interval side prompts process complete intervals of visible messages and leave the remainder for their next trigger. Each update uses that branch’s last saved report. Version history follows the template settings. Separate target books, edited or unverifiable reports and prompts with unresolved variables are skipped.
+
+Backfill resolves `{{user}}`, `{{char}}`, `{{group}}` and saved side prompt set values for each branch. If a selected regex filter uses variables from the open chat, disable that filter before starting. This keeps information from the open chat out of other branches.
+
+**Resuming.** Run the same command again. Each successful save is a checkpoint. A failure stops work on that branch while the others continue. Switching chats or changing the open transcript stops the run. Resolve pending jobs or unsaved edits, check missing profiles or context settings, and shorten oversized requests before retrying. Group chats, Narrator Mode and character-locked books are excluded. Backfill runs only when you start it.
+
 ---
 
 ## 9. Token Saving, Hidden Messages, and the Memory Boundary
@@ -2409,6 +2435,12 @@ Create a Memory from the message after the highest processed boundary through th
 ```
 
 Process an existing long chat in consecutive chunks.
+
+```text
+/stmb-backfill [interval=N] [mode=both|memories|sideprompts]
+```
+
+Preview and fill missing ranges across selected branches, including their separate continuations. See §8.9.
 
 ### Side Prompt commands
 

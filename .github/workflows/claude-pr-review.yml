@@ -5,7 +5,7 @@
 # access for dispatch, and a new fork commit needs a new request.
 # Set the CLAUDE_CODE_OAUTH_TOKEN repository secret with `claude setup-token`.
 # Reviews use your Claude subscription, one request per text batch (up to 96 KiB).
-# Binary images are listed separately. No repository code is checked out.
+# Binary images and generated outputs are listed separately. No repository code is checked out.
 
 name: Claude PR review
 
@@ -53,6 +53,9 @@ jobs:
           work="$RUNNER_TEMP/claude-pr-review"
           mkdir -m 700 "$work"
           cat > "$work/review.py" <<'PY'
+          import base64
+          from functools import lru_cache
+          import hashlib
           import itertools
           import json
           import os
@@ -60,6 +63,7 @@ jobs:
           import re
           import subprocess
           import sys
+          import tempfile
 
           workspace = Path(__file__).parent
           repo = "repos/" + os.environ["GITHUB_REPOSITORY"]
@@ -109,6 +113,7 @@ jobs:
 
           BATCH_BYTES = 96 * 1024
           IMAGE_TYPES = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".ico", ".bmp", ".tif", ".tiff"}
+          GENERATED_OUTPUTS = {"index.build.js", "index.build.js.map", "style.build.css"}
 
           def hunks(patch):
               # Use the next line on each side as a cursor, including zero-length ranges.
@@ -185,17 +190,101 @@ jobs:
               if batch:
                   yield encode(batch)
 
-          def image_note(names):
+          def path_note(description, names):
               if not names:
                   return ""
               # Escape control characters, Markdown and mentions in untrusted paths.
               paths = "\n".join("    " + json.dumps(path).replace("@", "@\u200b") for path in names)
-              return f"\n\nSkipped {len(names)} binary image(s) without text patches.\n\n{paths}"
+              return f"\n\n{description}\n\n{paths}"
 
-
-          def file_patches(files):
-              fields = ("filename", "previous_filename", "status", "patch", "additions", "deletions", "changes")
+          def file_metadata(files):
+              fields = ("filename", "previous_filename", "status", "sha", "additions", "deletions", "changes")
               return {tuple(file.get(field) for field in fields) for file in files}
+
+          def is_generated(file):
+              # A rename between generated output and source must still be reviewed.
+              previous = file.get("previous_filename")
+              return file["filename"] in GENERATED_OUTPUTS and (not previous or previous in GENERATED_OUTPUTS)
+
+          @lru_cache(maxsize=None)
+          def commit_tree(repository, sha):
+              return get(f"{repository}/git/commits/{sha}")["tree"]["sha"]
+
+          @lru_cache(maxsize=None)
+          def tree_entries(repository, sha):
+              tree = get(f"{repository}/git/trees/{sha}")
+              if tree.get("truncated") or not isinstance(tree.get("tree"), list):
+                  incomplete("GitHub returned an incomplete committed file tree.")
+              return {entry["path"]: entry for entry in tree["tree"]}
+
+          def read_blob(repository, commit, path):
+              # Traverse immutable Git objects instead of checking out the PR or relying on
+              # the contents API, which withholds data for large files.
+              parts = path.split("/")
+              if any(part in ("", ".", "..") for part in parts):
+                  incomplete("GitHub returned an invalid committed file path.")
+              tree = commit_tree(repository, commit)
+              for index, part in enumerate(parts):
+                  entry = tree_entries(repository, tree).get(part)
+                  if entry is None:
+                      return None, None
+                  last = index == len(parts) - 1
+                  if not last:
+                      if entry["type"] != "tree":
+                          return None, None
+                      tree = entry["sha"]
+                      continue
+                  if entry["type"] == "tree":
+                      return None, None
+                  if entry["type"] != "blob":
+                      incomplete("A missing text patch did not identify a committed file blob.")
+                  sha = entry["sha"]
+                  blob = get(f"{repository}/git/blobs/{sha}")
+                  if blob.get("encoding") != "base64" or blob.get("sha") != sha:
+                      incomplete("GitHub returned an unverifiable committed file blob.")
+                  content = base64.b64decode("".join(blob["content"].split()), validate=True)
+                  header = f"blob {len(content)}\0".encode("ascii")
+                  if blob.get("size") != len(content) or hashlib.sha1(header + content).hexdigest() != sha:
+                      incomplete("GitHub returned an incomplete committed file blob.")
+                  return content, sha
+
+          def recover_patch(file, merge_base, head_repository):
+              status = file["status"]
+              previous = file.get("previous_filename")
+              if status not in ("added", "removed", "modified", "renamed", "copied", "changed"):
+                  incomplete("A missing text patch has an unsupported file status.")
+              if bool(previous) != (status in ("renamed", "copied")):
+                  incomplete("A missing text patch has inconsistent rename information.")
+              try:
+                  before, before_sha = read_blob(repo, merge_base, previous or file["filename"])
+                  after, after_sha = read_blob(head_repository, head, file["filename"])
+                  if ((before is None) != (status == "added")
+                      or (after is None) != (status == "removed")
+                      or (before_sha if status == "removed" else after_sha) != file["sha"]):
+                      incomplete("The committed file blobs do not match the pull request change.")
+                  with tempfile.TemporaryDirectory(dir=workspace) as directory:
+                      directory = Path(directory)
+                      (directory / "before").write_bytes(before if before is not None else b"")
+                      (directory / "after").write_bytes(after if after is not None else b"")
+                      # Match GitHub's ordinary Myers diff; --minimal can produce a
+                      # different edit count on the same source.
+                      result = subprocess.run(
+                          ["git", "diff", "--no-index", "--no-ext-diff", "--no-textconv", "--no-color",
+                           "--diff-algorithm=myers", "--", "before", "after"],
+                          cwd=directory, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                      )
+                  if result.returncode == 0 and file["changes"] == 0:
+                      # A verified rename or an empty file can have no text edits.
+                      return ""
+                  if result.returncode != 1:
+                      incomplete("Git could not recover the committed text patch.")
+                  text = result.stdout.decode("utf-8")
+                  start = re.search(r"(?m)^@@ ", text)
+                  if not start:
+                      incomplete("A missing patch was not a recoverable text diff.")
+                  return text[start.start():].removesuffix("\n")
+              except (KeyError, TypeError, ValueError, OSError, subprocess.CalledProcessError):
+                  incomplete("GitHub did not provide the complete committed file contents.")
 
           def prepare():
               if manual:
@@ -210,27 +299,49 @@ jobs:
                   incomplete("The PR exceeds the 100-file text review limit.")
               base = pull["base"]["sha"]
               # Compare immutable commits. Only page one is needed for the file list.
-              files = get(f"{repo}/compare/{base}...{head}?per_page=1")["files"]
+              comparison = get(f"{repo}/compare/{base}...{head}?per_page=1")
+              files = comparison["files"]
+              merge_base = comparison["merge_base_commit"]["sha"]
+              if not re.fullmatch(r"[0-9a-f]{40}", merge_base):
+                  incomplete("GitHub did not provide the immutable merge base.")
               if len(files) != pull["changed_files"] or not files:
                   incomplete("GitHub did not provide a complete changed-file list.")
               pr_files = get(pull_endpoint + "/files?per_page=100")
-              # Inline review locations must match the actual PR diff as well.
-              if file_patches(files) != file_patches(pr_files):
+              # Verify the actual PR file identities and edit counts before using the
+              # immutable compare result. Only PR-supplied patches have inline locations.
+              pr_by_name = {file["filename"]: file for file in pr_files}
+              if (len(pr_files) != len(files) or len(pr_by_name) != len(files)
+                  or len({file["filename"] for file in files}) != len(files)
+                  or file_metadata(files) != file_metadata(pr_files)):
                   incomplete("The committed diff no longer matches the pull request diff.")
-              diff, images = [], []
+              diff, images, generated, recovered = [], [], [], []
               ids = itertools.count(1)
               for file in files:
-                  patch = file.get("patch")
+                  pr_file = pr_by_name[file["filename"]]
+                  patch = pr_file.get("patch")
+                  if patch and file.get("patch") and patch != file["patch"]:
+                      incomplete("The committed text patch no longer matches the pull request diff.")
+                  if is_generated(file):
+                      generated.append(file["filename"])
+                      continue
                   if (not patch and Path(file["filename"]).suffix.lower() in IMAGE_TYPES
                       and file["additions"] == file["deletions"] == file["changes"] == 0):
                       images.append(file["filename"])
                       continue
-                  if not patch or not patch.startswith("@@ "):
-                      incomplete("GitHub did not provide a complete text patch for a non-image change.")
+                  inline = bool(patch)
+                  if not inline:
+                      head_repo = pull["head"]["repo"]
+                      if not head_repo:
+                          incomplete("The pull request head repository is unavailable.")
+                      patch = recover_patch(file, merge_base, "repos/" + head_repo["full_name"])
+                      recovered.append(file["filename"])
+                  if patch and not patch.startswith("@@ "):
+                      incomplete("GitHub did not provide a complete text patch.")
                   locations = {(side, line) for _, side, line in changed_lines(patch)}
                   if (sum(side == "RIGHT" for side, _ in locations) != file["additions"]
-                      or sum(side == "LEFT" for side, _ in locations) != file["deletions"]):
-                      incomplete("GitHub returned a truncated text patch.")
+                      or sum(side == "LEFT" for side, _ in locations) != file["deletions"]
+                      or file["changes"] != file["additions"] + file["deletions"]):
+                      incomplete("The text patch does not match the pull request edit counts.")
                   # Assign a unique ID to each edit before splitting. Count these labels
                   # in the byte budget and keep the original hunk coordinates intact.
                   patch = re.sub(r"(?m)^[+-]", lambda m: f"{m[0]}{next(ids)}|", patch)
@@ -238,6 +349,7 @@ jobs:
                       "filename": file["filename"],
                       "previous_filename": file.get("previous_filename"),
                       "status": file["status"],
+                      "inline": inline,
                       "patch": patch,
                   })
 
@@ -248,13 +360,15 @@ jobs:
                   (batch_dir / "diff.json").write_bytes(data)
               if check_pull()["base"]["sha"] != base:
                   skip("The PR base changed while preparing the diff.")
-              note = image_note(images)
+              note = path_note(f"Skipped {len(images)} binary image(s) without text patches.", images)
+              note += path_note("Generated outputs excluded from the Claude text review; verify through a local rebuild.", generated)
+              note += path_note("Recovered text patches from committed blobs; findings on these files appear in the review body.", recovered)
               with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
                   summary.write(f"Prepared {len(diff)} text file(s) in {count} batch(es).{note}\n")
                   if not count:
                       summary.write("\nNo text to review. No Claude request or review was made.\n")
               if not count:
-                  skip("Only binary images changed. No text review was posted.")
+                  skip("Only binary images or generated outputs changed. No text review was posted.")
               (workspace / "plan.json").write_bytes(encode({"base": base, "count": count, "note": note}))
               with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
                   output.write(f"ready=true\nbatches={count}\n")
@@ -282,7 +396,12 @@ jobs:
               for file in files:
                   for row, side, line in changed_lines(file["patch"]):
                       change_id = int(row[1:row.index("|")])
-                      locations[change_id] = (file["filename"], side, line)
+                      if change_id in locations:
+                          incomplete("The prepared diff reused a change ID.")
+                      path = file["filename"]
+                      if not file["inline"] and side == "LEFT":
+                          path = file["previous_filename"] or path
+                      locations[change_id] = (path, side, line, file["inline"])
               comments = []
               for finding in findings:
                   if not isinstance(finding, dict):
@@ -292,10 +411,10 @@ jobs:
                       incomplete(f"Claude cited a change outside batch {index}.")
                   if not isinstance(body, str) or not body.strip() or len(body) > 2000:
                       incomplete(f"Claude returned an invalid explanation in batch {index}.")
-                  path, side, line = locations[change_id]
+                  path, side, line, inline = locations[change_id]
                   # Render as plain text and avoid creating @mentions or bot commands.
                   plain_text = body.strip().replace("@", "@\u200b")
-                  comments.append({"path": path, "side": side, "line": line,
+                  comments.append({"path": path, "side": side, "line": line, "inline": inline,
                                    "body": "\n".join("    " + text for text in plain_text.splitlines())})
 
               return comments
@@ -311,10 +430,17 @@ jobs:
               check_review()
               if check_pull()["base"]["sha"] != plan["base"]:
                   skip("The PR base changed while Claude reviewed the diff.")
-              summary = (
-                  "See the inline findings on the supplied text diff."
-                  if comments else "Claude found no actionable issues in the supplied text diff."
-              )
+              inline_comments = [{key: value for key, value in comment.items() if key != "inline"}
+                                 for comment in comments if comment["inline"]]
+              body_findings = [comment for comment in comments if not comment["inline"]]
+              summary = "Claude found no actionable issues in the supplied text diff." if not comments else ""
+              if inline_comments:
+                  summary = "See the inline findings on the supplied text diff."
+              if body_findings:
+                  summary += "\n\nFindings on recovered text patches:" if summary else "Findings on recovered text patches:"
+                  for comment in body_findings:
+                      path = json.dumps(comment["path"]).replace("@", "@\u200b")
+                      summary += f"\n\n    {path}:{comment['line']} ({comment['side']})\n{comment['body']}"
               if plan["count"] > 1:
                   summary += f"\n\nReviewed the text in {plan['count']} separate batches."
               summary += plan["note"]
@@ -322,7 +448,7 @@ jobs:
                   "commit_id": head,
                   "event": "COMMENT",
                   "body": f"{marker}\n**Claude review of `{head[:12]}`**\n\n{summary}",
-                  "comments": comments,
+                  "comments": inline_comments,
               }
               result = subprocess.run(
                   ["gh", "api", "--method", "POST", pull_endpoint + "/reviews", "--input", "-"],

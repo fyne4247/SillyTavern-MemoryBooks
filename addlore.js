@@ -10,6 +10,7 @@ import {
     saveWorldInfo,
     worldInfoCache,
     reloadEditor,
+    newWorldInfoEntryDefinition,
     newWorldInfoEntryTemplate,
 } from '../../../world-info.js';
 import { extension_settings } from '../../../extensions.js';
@@ -23,7 +24,7 @@ import {
 } from './memoryRegeneration.js';
 import { getRequestHeaders, eventSource, event_types } from '../../../../script.js';
 import { SIDE_PROMPT_HISTORY_KEY, formatSidePromptVersionTitle, resolveSidePromptHistory, validateSidePromptHistoryRequest } from './sidePromptHistory.js';
-import { fingerprintRollbackEntry } from './memoryRollback.js';
+import { fingerprintRollbackEntry, matchesSidePromptSnapshot } from './memoryRollback.js';
 
 const MODULE_NAME = 'STMemoryBooks-AddLore';
 
@@ -48,8 +49,7 @@ function applySidePromptHistory(data, title, history, entry, createEntry) {
     };
     const updateVersion = (old, disable) => {
         const snapshot = old.STMB_sidePromptRegeneration;
-        const wasCurrent = snapshot?.version === 2
-            && fingerprintRollbackEntry(old, { excludeSidePromptSnapshot: true }) === snapshot.writtenFingerprint;
+        const wasCurrent = matchesSidePromptSnapshot(old);
         old.disable = disable;
         old.group = group;
         if (wasCurrent) snapshot.writtenFingerprint = fingerprintRollbackEntry(old, { excludeSidePromptSnapshot: true });
@@ -608,6 +608,11 @@ export async function addMemoryToLorebook(memoryResult, lorebookValidation, opti
         if (options.applyCharacterFilters === false || isCharacterAwarenessDisabled({}, effectiveMemoryResult.metadata)) {
             delete newEntry.characterFilter;
         }
+        // Backfill builds on a detached copy and checks ownership immediately before committing it.
+        if (options.stageOnly) {
+            setBackfillFilterDefault(newEntry);
+            return { success: true, data: lorebookValidation.data, entry: newEntry };
+        }
         if (options.checkedSave) await saveSidePromptLorebookChecked(lorebookValidation.name, lorebookValidation.data);
         else await saveWorldInfo(lorebookValidation.name, lorebookValidation.data, true);
 
@@ -714,6 +719,12 @@ function populateLorebookEntry(entry, memoryResult, entryTitle, lorebookSettings
         entry.STMB_chatId = String(memoryResult.metadata.chatId);
     }
     
+}
+
+// Recent hosts supply this default only when loading the book. Set it before
+// fingerprinting staged entries so reopening does not schedule a second write.
+function setBackfillFilterDefault(entry) {
+    if (Array.isArray(newWorldInfoEntryDefinition.characterFilter?.default)) entry.characterFilter ??= [];
 }
 
 function applyMemoryCharacterFilter(entry, memoryResult) {
@@ -1510,6 +1521,7 @@ export async function upsertLorebookEntryByTitle(lorebookName, lorebookData, tit
         entry[k] = v;
     }
 
+    if (options.stageOnly) setBackfillFilterDefault(entry);
     if (typeof metadataFactory === 'function') {
         const generatedMetadata = metadataFactory({ entry, priorEntry, created }) || {};
         for (const [k, v] of Object.entries(generatedMetadata)) {
@@ -1524,6 +1536,7 @@ export async function upsertLorebookEntryByTitle(lorebookName, lorebookData, tit
         entry.disable = false;
     }
 
+    if (options.stageOnly) return { data: lorebookData, entry };
     if (sidePromptHistory) await saveSidePromptLorebookChecked(lorebookName, lorebookData);
     else await saveWorldInfo(lorebookName, lorebookData, true);
     if (refreshEditor) {
