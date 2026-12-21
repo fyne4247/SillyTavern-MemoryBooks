@@ -955,3 +955,23 @@ p.stmb-help-drawer-copy {
 th > .stmb-sort-button { background: none; border: 0; padding: 0; text-align: inherit; }
 .stmb-sort-button:focus-visible { outline: 2px solid var(--SmartThemeQuoteColor); outline-offset: 2px; }
 .stmb-sort-bar { display: flex; gap: 6px; flex-wrap: wrap; margin: 6px 0; }
+
+.stmb-ac-settings { text-align: start; }
+.stmb-ac-settings h4 { margin: 1em 0 .4em; }
+.stmb-ac-row {
+    display: grid;
+    grid-template-columns: minmax(0, 2fr) repeat(2, minmax(4.5em, 1fr));
+    gap: .65em;
+    align-items: center;
+    padding: .45em 0;
+    border-bottom: 1px solid var(--SmartThemeBorderColor);
+    overflow-wrap: anywhere;
+}
+.stmb-ac-row small { display: block; }
+.stmb-ac-row [hidden] { display: none !important; }
+.stmb-ac-row .menu_button { font-size: .8em; width: fit-content; margin: .3em 0 0; }
+.stmb-ac-row .text_pole { margin: 0; min-width: 0; }
+.stmb-ac-head { position: sticky; top: 0; background: var(--SmartThemeBlurTintColor); z-index: 1; }
+.stmb-ac-timeout { display: flex; align-items: center; justify-content: space-between; gap: 1em; margin-top: 1em; }
+.stmb-ac-timeout input.text_pole { width: 7em; }
+#stmb-prompt-manager-buttons { flex-wrap: wrap; }

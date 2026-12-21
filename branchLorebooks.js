@@ -191,6 +191,8 @@ export function planBranchLorebookCopies(sourceNames, marker, existingNames) {
 
 export function cloneLorebookForBranch(data, { parentChatId, branchChatId, copyNameBySource }) {
     const copy = cloneValue(data);
+    // The parent’s pending binding and report fingerprints only belong to that file.
+    delete copy.STMB_branchCatchup;
     for (const entry of Object.values(copy?.entries || {})) {
         const snapshotWasCurrent = entry?.STMB_sidePromptRegeneration?.version === 2
             && fingerprintRollbackEntry(entry, { excludeSidePromptSnapshot: true })
@@ -212,7 +214,7 @@ export function cloneLorebookForBranch(data, { parentChatId, branchChatId, copyN
 }
 
 function getEntryChatIds(entry) {
-    return [entry?.STMB_chatId, entry?.STMB_sidePromptHistory?.chatId]
+    return [entry?.STMB_chatId, entry?.STMB_sidePromptHistory?.chatId, entry?.STMB_sidePromptRegeneration?.chatId]
         .map(value => String(value ?? '').trim())
         .filter(Boolean);
 }
