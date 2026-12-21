@@ -152,31 +152,27 @@ export function laneFrontIndex(queue = [], job) {
  * Interval side prompts whose check was skipped because their lane was busy. When the lane drains
  * they are checked again ("resuming"); a resuming check that lands inside the side prompt's debounce
  * is tried again once the debounce is over rather than dropped.
- * @returns {{ wait(key: string, lane: object): void, takeDrained(isActive: (lane: object) => boolean): Array<[string, object]>, isResuming(key: string): boolean, done(key: string): void, readonly size: number }}
+ * @returns {{ wait(key: string, lane: object): void, takeDrained(isActive: (lane: object) => boolean): Array<[string, object]>, readonly size: number }}
  */
 export function createIntervalLaneWaits() {
     const waiting = new Map();
-    const resuming = new Set();
     return {
         wait(key, lane) {
+            const previous = waiting.get(key);
+            // Keep the completion check captured when the wait began. A fresh check after Stop
+            // or rollback belongs to a new wait, even if the canceled job is still settling.
+            if (previous && previous.epoch === lane.epoch && previous.cancelCount === lane.cancelCount) return;
             waiting.set(key, lane);
         },
-        /** Moves the waits whose lane is no longer active over to resuming, and returns them. */
+        /** Removes and returns the waits whose lane is no longer active. */
         takeDrained(isActive) {
             const drained = [];
             for (const [key, lane] of [...waiting.entries()]) {
                 if (isActive(lane)) continue;
                 waiting.delete(key);
-                resuming.add(key);
                 drained.push([key, lane]);
             }
             return drained;
-        },
-        isResuming(key) {
-            return resuming.has(key);
-        },
-        done(key) {
-            resuming.delete(key);
         },
         get size() {
             return waiting.size;

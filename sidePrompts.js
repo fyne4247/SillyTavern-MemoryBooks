@@ -33,6 +33,7 @@ import {
     getStmbChatKey,
     hasActiveStmbSidePromptLane,
     didStmbLaneComplete,
+    getStmbJobCancelCount,
     isStmbQueueRestoring,
     registerStmbJobExecutor,
     subscribeToStmbJobs,
@@ -1451,8 +1452,7 @@ const INTERVAL_DEBOUNCE_MS = 10_000;
 // normally runs only when a message arrives, so it is run again when that lane drains.
 let intervalLaneWaitList = null;
 let stopIntervalLaneWatch = null;
-let intervalReevaluationTimer = null;
-let intervalReevaluationDueAt = 0;
+let intervalReevaluation = null;
 
 function getIntervalLaneWaits() {
     intervalLaneWaitList ??= createIntervalLaneWaits();
@@ -1463,18 +1463,43 @@ function getIntervalLaneWaitKey(chatKey, lorebookName, unifiedTitle) {
     return `${chatKey}\u0000${lorebookName}\u0000${unifiedTitle}`;
 }
 
-/** Runs evaluateTrackers after delayMs, or sooner if a check is already set for earlier. */
-function scheduleIntervalReevaluation(delayMs = 0) {
+function getIntervalCheckContext() {
+    const chatRef = getCurrentStmbChatRef();
+    const chatKey = getStmbChatKey(chatRef);
+    return { chatRef, chatKey, epoch: getStmbStopEpoch(), cancelCount: getStmbJobCancelCount(chatKey) };
+}
+
+function isCurrentIntervalCheck(check) {
+    return check.chatKey === getStmbChatKey()
+        && check.epoch === getStmbStopEpoch()
+        && check.cancelCount === getStmbJobCancelCount(check.chatKey);
+}
+
+/** Coalesces checks for the same chat and cancellation generation at the earliest deadline. */
+function scheduleIntervalReevaluation(delayMs, check, { all = false, lanes = new Map() } = {}) {
+    if (!isCurrentIntervalCheck(check)) return;
+    // An obsolete timer cannot satisfy the new check, even if it was due sooner.
+    if (intervalReevaluation && !isCurrentIntervalCheck(intervalReevaluation.check)) {
+        clearTimeout(intervalReevaluation.timer);
+        intervalReevaluation = null;
+    }
     const dueAt = Date.now() + Math.max(0, delayMs);
-    if (intervalReevaluationTimer && intervalReevaluationDueAt <= dueAt) return;
-    if (intervalReevaluationTimer) clearTimeout(intervalReevaluationTimer);
-    const epoch = getStmbStopEpoch();
-    const chatKey = getStmbChatKey();
-    intervalReevaluationDueAt = dueAt;
-    intervalReevaluationTimer = setTimeout(() => {
-        intervalReevaluationTimer = null;
-        if (epoch !== getStmbStopEpoch() || chatKey !== getStmbChatKey()) return;
-        evaluateTrackers().catch(error => console.warn(`${MODULE_NAME}: interval re-check failed`, error));
+    const pending = intervalReevaluation;
+    if (pending) {
+        pending.all ||= all;
+        for (const [key, lane] of lanes) pending.lanes.set(key, lane);
+        if (pending.dueAt <= dueAt) return;
+        clearTimeout(pending.timer);
+    }
+    // Normal message checks can cover every tracker. Completion checks carry only the lanes
+    // that actually finished, including when a check has to wait for restoration or debounce.
+    const request = { check, all: pending?.all || all, lanes: pending?.lanes || new Map(lanes), dueAt };
+    intervalReevaluation = request;
+    request.timer = setTimeout(() => {
+        if (intervalReevaluation !== request) return;
+        intervalReevaluation = null;
+        if (!isCurrentIntervalCheck(check)) return;
+        evaluateTrackers(request).catch(error => console.warn(`${MODULE_NAME}: interval re-check failed`, error));
     }, Math.max(0, delayMs));
 }
 
@@ -1486,26 +1511,39 @@ function handleIntervalLaneJobsChanged() {
     }
     if (drained.length === 0) return;
     // Only the open chat is checked; a chat that is not open is checked at its next message.
-    const chatKey = getStmbChatKey();
-    let recheck = false;
+    const lanes = new Map();
     for (const [key, lane] of drained) {
-        if (lane.chatKey === chatKey && didStmbLaneComplete(chatKey, lane.lorebookName, lane.unifiedTitle)) recheck = true;
-        else getIntervalLaneWaits().done(key);
+        // Check again only when a run of the lane finished while this check waited. A lane that
+        // emptied because its runs were canceled, or moved to another tab, has not moved its checkpoint.
+        if (isCurrentIntervalCheck(lane) && lane.didComplete()) lanes.set(key, lane);
     }
-    if (recheck) scheduleIntervalReevaluation(0);
+    if (lanes.size) scheduleIntervalReevaluation(0, lanes.values().next().value, { lanes });
 }
 
-function waitForIntervalLane(chatKey, lorebookName, unifiedTitle) {
-    getIntervalLaneWaits().wait(getIntervalLaneWaitKey(chatKey, lorebookName, unifiedTitle), { chatKey, lorebookName, unifiedTitle });
+function waitForIntervalLane(check, lorebookName, unifiedTitle) {
+    getIntervalLaneWaits().wait(getIntervalLaneWaitKey(check.chatKey, lorebookName, unifiedTitle), {
+        ...check,
+        lorebookName,
+        unifiedTitle,
+        didComplete: didStmbLaneComplete(check.chatKey, lorebookName, unifiedTitle),
+    });
     stopIntervalLaneWatch ??= subscribeToStmbJobs(handleIntervalLaneJobsChanged);
 }
 
 /**
  * Evaluate tracker prompts and fire if thresholds are met
  */
-export async function evaluateTrackers() {
+export async function evaluateTrackers(request = null) {
+    const check = request?.check || getIntervalCheckContext();
+    const all = request?.all ?? true;
+    const lanes = request?.lanes || new Map();
+    if (!isCurrentIntervalCheck(check)) return;
+    for (const [key, lane] of lanes) {
+        if (!lane.didComplete()) lanes.delete(key);
+    }
+    if (!all && lanes.size === 0) return;
     if (areStmbJobsEnabled() && isStmbQueueRestoring()) {
-        scheduleIntervalReevaluation(5000);
+        scheduleIntervalReevaluation(5000, check, { all, lanes });
         return;
     }
     const parentTask = createStmbInFlightTask('SidePrompts:onInterval');
@@ -1513,6 +1551,7 @@ export async function evaluateTrackers() {
     try {
         throwIfStmbStopped(evalEpoch);
         const intervalRunItems = await resolveAutomaticRunItems('onInterval');
+        if (!isCurrentIntervalCheck(check)) return;
         if (intervalRunItems.length === 0) return;
 
         const defaultOverrides = resolveSidePromptConnection(null);
@@ -1521,9 +1560,12 @@ export async function evaluateTrackers() {
         if (currentLast < 0) return;
 
         for (const runItem of intervalRunItems) {
+            if (!isCurrentIntervalCheck(check)) return;
             const tpl = runItem.tpl;
             const runtimeMacros = runItem.runtimeMacros || {};
             const displayName = runItem.name || tpl.name;
+            const unifiedTitle = getUnifiedSidePromptTitle(tpl, runtimeMacros);
+            if (!all && ![...lanes.values()].some(lane => lane.unifiedTitle === unifiedTitle && lane.didComplete())) continue;
             let lore;
             try {
                 lore = await resolveSidePromptLorebook(tpl);
@@ -1531,14 +1573,15 @@ export async function evaluateTrackers() {
                 console.warn(`${MODULE_NAME}: Unable to resolve lorebook for interval sideprompt "${displayName || 'unknown'}":`, err);
                 continue;
             }
+            if (!isCurrentIntervalCheck(check)) return;
 
             // A queued run of this side prompt (for example from a catch-up) will move its checkpoint;
             // queueing another now would cover the same messages again. Check again once it drains.
-            const chatKey = getStmbChatKey();
-            const unifiedTitle = getUnifiedSidePromptTitle(tpl, runtimeMacros);
-            const laneWaitKey = getIntervalLaneWaitKey(chatKey, lore.name, unifiedTitle);
-            if (areStmbJobsEnabled() && hasActiveStmbSidePromptLane(chatKey, lore.name, unifiedTitle)) {
-                waitForIntervalLane(chatKey, lore.name, unifiedTitle);
+            const laneWaitKey = getIntervalLaneWaitKey(check.chatKey, lore.name, unifiedTitle);
+            const waitedLane = lanes.get(laneWaitKey);
+            if (!all && !waitedLane?.didComplete()) continue;
+            if (areStmbJobsEnabled() && hasActiveStmbSidePromptLane(check.chatKey, lore.name, unifiedTitle)) {
+                waitForIntervalLane(check, lore.name, unifiedTitle);
                 continue;
             }
 
@@ -1560,12 +1603,13 @@ export async function evaluateTrackers() {
             if (lastRunAt && now - lastRunAt < debounceMs) {
                 // A check run because the lane drained lands here right after that lane's last save,
                 // with no message to start another; check again once the debounce is over.
-                if (getIntervalLaneWaits().isResuming(laneWaitKey)) {
-                    scheduleIntervalReevaluation(debounceMs - (now - lastRunAt) + 50);
+                if (waitedLane?.didComplete()) {
+                    scheduleIntervalReevaluation(debounceMs - (now - lastRunAt) + 50, check, {
+                        lanes: new Map([[laneWaitKey, waitedLane]]),
+                    });
                 }
                 continue;
             }
-            getIntervalLaneWaits().done(laneWaitKey);
 
             // Count visible messages since last checkpoint
             const visibleSince = countVisibleMessagesSince(lastMsgId, currentLast);
@@ -1586,6 +1630,8 @@ export async function evaluateTrackers() {
                 console.warn(`${MODULE_NAME}: Interval compile failed:`, err);
                 continue;
             }
+            if (!isCurrentIntervalCheck(check)) return;
+            if (!all && !waitedLane?.didComplete()) continue;
 
             let prepared;
             try {
@@ -1601,9 +1647,16 @@ export async function evaluateTrackers() {
                 if (!reportSidePromptHistoryConflict(err, displayName)) throw err;
                 continue;
             }
+            if (!isCurrentIntervalCheck(check)) return;
+            if (!all && !waitedLane?.didComplete()) continue;
 
             if (areStmbJobsEnabled()) {
                 throwIfStmbStopped(evalEpoch);
+                // Another interval check may have queued this lane while we prepared the prompt.
+                if (hasActiveStmbSidePromptLane(check.chatKey, lore.name, unifiedTitle)) {
+                    waitForIntervalLane(check, lore.name, unifiedTitle);
+                    continue;
+                }
                 ensureSidePromptJobExecutorRegistered();
                 enqueueStmbJob(buildSidePromptJob({
                     tpl,
@@ -1612,6 +1665,8 @@ export async function evaluateTrackers() {
                     prepared,
                     runtimeMacros,
                     trigger: 'onInterval',
+                    chatRef: check.chatRef,
+                    chatKey: check.chatKey,
                     setMeta: runItem.set ? { setKey: runItem.set.key, setName: runItem.set.name, itemId: runItem.item?.id || '' } : null,
                 }));
                 console.log(`${MODULE_NAME}: Interval sideprompt queued`, {
