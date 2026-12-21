@@ -61,6 +61,8 @@ import {
 } from "./addlore.js";
 import { autoCreateLorebook } from "./autocreate.js";
 import { createBranchCatchup } from "./branchCatchup.js";
+import { createBackfillRuntime } from "./branchBackfillRuntime.js";
+import { backfillNotice, showBackfillPopup } from "./branchBackfillPopup.js";
 import { setBranchDistributor } from "./sidePrompts.js";
 import { createBranchLorebookController } from "./branchLorebooks.js";
 import {
@@ -349,7 +351,7 @@ const consolidationPromptViewSort = createViewSort();
 /**
  * Async effective prompt that respects Summary Prompt Manager overrides
  */
-async function getEffectivePromptAsync(profile, targetKind = "") {
+async function getEffectivePromptAsync(profile, targetKind = "", options = {}) {
   try {
     const normalizedTarget = String(targetKind || profile?.stmbPromptTarget || "").trim().toLowerCase();
     if (profile?.useGroupSpecificPrompts && normalizedTarget) {
@@ -357,22 +359,23 @@ async function getEffectivePromptAsync(profile, targetKind = "") {
         if (typeof profile.groupPrompt === "string" && profile.groupPrompt.trim()) {
           return profile.groupPrompt;
         }
-        return await SummaryPromptManager.getPrompt(profile.groupPreset || "group");
+        return await SummaryPromptManager.getPrompt(profile.groupPreset || "group", null, options);
       }
       if (normalizedTarget === "character" || normalizedTarget === "char") {
         if (typeof profile.characterPrompt === "string" && profile.characterPrompt.trim()) {
           return profile.characterPrompt;
         }
-        return await SummaryPromptManager.getPrompt(profile.characterPreset || "char");
+        return await SummaryPromptManager.getPrompt(profile.characterPreset || "char", null, options);
       }
     }
     if (profile?.prompt && String(profile.prompt).trim()) {
       return profile.prompt;
     }
     if (profile?.preset) {
-      return await SummaryPromptManager.getPrompt(profile.preset);
+      return await SummaryPromptManager.getPrompt(profile.preset, null, options);
     }
   } catch (e) {
+    if (options.readOnly) throw e;
     console.warn(
       translate(
         "STMemoryBooks: getEffectivePromptAsync fallback due to error:",
@@ -513,7 +516,7 @@ async function handleSetHighestMemoryProcessedCommand(namedArgs, unnamedArgs) {
  * @returns {boolean} True if memory creation is in progress
  */
 export function isMemoryProcessing() {
-  return isProcessingMemory || hasActiveStmbJobs(getStmbChatKey());
+  return backfillActive || isProcessingMemory || hasActiveStmbJobs(getStmbChatKey());
 }
 
 export { currentProfile };
@@ -558,13 +561,15 @@ function getAIReferenceManualData() {
 let hasBeenInitialized = false;
 
 const manualCatchup = () => !!initializeSettings().moduleSettings.manualModeEnabled;
-const branchCatchup = createBranchCatchup({
+const branchIO = {
   ref: getCurrentStmbChatRef,
   messages: () => chat,
   meta: () => chat_metadata,
   manual: manualCatchup,
   locked: () => getCurrentMemoryBooksContext()?.isNarratorMode ||
-    (manualCatchup() && getCurrentManualLorebookResolution({ settings: initializeSettings() }).source === "character-lock"),
+    (manualCatchup() && getCurrentManualLorebookResolution({
+      settings: initializeSettings(), markers: chat_metadata?.STMemoryBooks || {},
+    }).source === "character-lock"),
   names: () => world_names || [],
   lane: (name, task) => withStmbWriteLane({ type: "lorebook", name }, task),
   load: loadWorldInfo,
@@ -575,15 +580,54 @@ const branchCatchup = createBranchCatchup({
     console.warn("STMemoryBooks: Branch catch-up", error);
     toastr.warning(String(error.message), "STMemoryBooks");
   },
-  async post(path, body) {
+  async post(path, body, signal) {
     const response = await fetch(path, {
-      method: "POST", headers: getRequestHeaders(), body: JSON.stringify(body),
+      method: "POST", headers: getRequestHeaders(), body: JSON.stringify(body), signal,
     });
     if (!response.ok) throw new Error(path + " " + response.status);
     return response.json();
   },
-});
+};
+const branchCatchup = createBranchCatchup(branchIO);
 setBranchDistributor(branchCatchup.distribute);
+
+let backfillActive = false;
+async function handleBranchBackfill(args = {}) {
+  if (backfillActive || isProcessingMemory || isProcessingArc) {
+    toastr.warning(backfillNotice("busy"), "STMemoryBooks");
+    return "";
+  }
+  const settings = initializeSettings();
+  const interval = Number(args.interval ?? settings.moduleSettings.autoSummaryInterval ?? 50);
+  const mode = String(args.mode ?? "both").trim().toLowerCase();
+  if (!["both", "memories", "sideprompts"].includes(mode)) {
+    toastr.warning(tr("STMemoryBooks_Backfill_Mode", "Use both, memories or sideprompts."), "STMemoryBooks");
+    return "";
+  }
+  if (!Number.isSafeInteger(interval) || interval < 1) {
+    toastr.warning(backfillNotice("interval"), "STMemoryBooks");
+    return "";
+  }
+  const task = createStmbInFlightTask("BranchBackfill");
+  const run = async () => {
+    const engine = createBackfillRuntime({ io: branchIO, catchup: branchCatchup, task, settings, getPrompt: getEffectivePromptAsync });
+    await showBackfillPopup(engine, task, { interval, mode });
+  };
+  backfillActive = true;
+  try {
+    const locks = globalThis.navigator?.locks;
+    if (locks) {
+      await locks.request("STMemoryBooks:backfill", { ifAvailable: true }, lock =>
+        lock ? run() : toastr.warning(backfillNotice("busy"), "STMemoryBooks"));
+    } else await run();
+  } catch (error) {
+    if (!task.signal.aborted) toastr.error(backfillNotice(error.backfillReason), "STMemoryBooks");
+  } finally {
+    task.finish();
+    backfillActive = false;
+  }
+  return "";
+}
 
 function branchArgument() {
   return SlashCommandNamedArgument.fromProps({
@@ -8165,6 +8209,14 @@ function populateInlineButtons() {
       },
     },
     {
+      text: "🌿 " + tr("STMemoryBooks_Backfill_Title", "Branch backfill"),
+      id: "stmb-branch-backfill",
+      action: async () => {
+        if (currentPopupInstance) await currentPopupInstance.completeCancelled();
+        await handleBranchBackfill();
+      },
+    },
+    {
       text: "⚙️ " + translate("Auto-Compact Settings", "STMemoryBooks_AutoSettings"),
       id: "stmb-auto-compact-settings",
       action: async () => {
@@ -12722,6 +12774,23 @@ function registerSlashCommands() {
     ],
   });
 
+  const branchBackfillCmd = SlashCommand.fromProps({
+    name: "stmb-backfill",
+    callback: handleBranchBackfill,
+    helpString: tr("STMemoryBooks_Backfill_Help", "Preview and fill missing memories and side prompts across related chats."),
+    namedArgumentList: [
+      SlashCommandNamedArgument.fromProps({
+        name: "interval", typeList: [ARGUMENT_TYPE.NUMBER], isRequired: false,
+        description: tr("STMemoryBooks_Backfill_Interval", "Messages per memory"),
+      }),
+      SlashCommandNamedArgument.fromProps({
+        name: "mode", typeList: [ARGUMENT_TYPE.STRING], isRequired: false,
+        description: tr("STMemoryBooks_Backfill_Mode", "Use both, memories or sideprompts."),
+        enumList: ["both", "memories", "sideprompts"],
+      }),
+    ],
+  });
+
   const sidePromptCmd = SlashCommand.fromProps({
     name: "sideprompt",
     callback: handleSidePromptCommand,
@@ -12907,6 +12976,7 @@ function registerSlashCommands() {
   SlashCommandParser.addCommandObject(sceneMemoryCmd);
   SlashCommandParser.addCommandObject(nextMemoryCmd);
   SlashCommandParser.addCommandObject(stmbCatchupCmd);
+  SlashCommandParser.addCommandObject(branchBackfillCmd);
   SlashCommandParser.addCommandObject(sidePromptCmd);
   SlashCommandParser.addCommandObject(sidePromptCatchupCmd);
   SlashCommandParser.addCommandObject(sidePromptSetCmd);

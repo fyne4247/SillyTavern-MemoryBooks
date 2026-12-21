@@ -975,3 +975,83 @@ th > .stmb-sort-button { background: none; border: 0; padding: 0; text-align: in
 .stmb-ac-timeout { display: flex; align-items: center; justify-content: space-between; gap: 1em; margin-top: 1em; }
 .stmb-ac-timeout input.text_pole { width: 7em; }
 #stmb-prompt-manager-buttons { flex-wrap: wrap; }
+
+/* Branch backfill uses the host dialog and native form controls. */
+.popup.stmb-backfill-dialog {
+    min-height: 0;
+}
+
+.popup.stmb-backfill-dialog .popup-controls {
+    display: none !important;
+}
+
+.stmb-backfill {
+    text-align: start;
+    overflow-wrap: anywhere;
+}
+
+.stmb-backfill h2 {
+    font-size: 1.2em;
+    margin-block: 0 0.5em;
+}
+
+.stmb-backfill-footer {
+    padding: 0.75em 8px 0;
+}
+
+.stmb-backfill-controls,
+.stmb-backfill-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: end;
+    gap: 0.65em;
+    margin-block: 0.75em;
+}
+
+.stmb-backfill-controls label {
+    flex: 1 1 12em;
+    min-width: 0;
+}
+
+.stmb-backfill .text_pole,
+.stmb-backfill progress {
+    width: 100%;
+    margin: 0.25em 0 0;
+}
+
+.stmb-backfill-rows {
+    padding-inline: 0.3em;
+}
+
+.stmb-backfill-row {
+    display: flex;
+    align-items: start;
+    gap: 0.65em;
+    padding-block: 0.7em;
+    border-bottom: 1px solid var(--SmartThemeBorderColor);
+}
+
+.stmb-backfill-row > span {
+    display: grid;
+    gap: 0.15em;
+    min-width: 0;
+}
+
+.stmb-backfill-status {
+    font-weight: 600;
+}
+
+.stmb-backfill .menu_button {
+    width: auto;
+    min-height: 2.5em;
+    white-space: normal;
+}
+
+.stmb-backfill [hidden] {
+    display: none;
+}
+
+.stmb-backfill :focus-visible {
+    outline: 2px solid currentColor;
+    outline-offset: 2px;
+}

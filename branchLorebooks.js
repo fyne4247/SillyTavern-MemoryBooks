@@ -1,7 +1,7 @@
 // Copyright (C) 2024–2026 Aiko Hanasaki
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import { fingerprintRollbackEntry, remapSidePromptChatIdentity } from './memoryRollback.js';
+import { matchesSidePromptSnapshot, remapSidePromptChatIdentity } from './memoryRollback.js';
 
 export const BRANCH_LOREBOOK_METADATA_KEY = 'branchLorebookCopies';
 export const BRANCH_LOREBOOK_METADATA_VERSION = 1;
@@ -194,9 +194,7 @@ export function cloneLorebookForBranch(data, { parentChatId, branchChatId, copyN
     // The parent’s pending binding and report fingerprints only belong to that file.
     delete copy.STMB_branchCatchup;
     for (const entry of Object.values(copy?.entries || {})) {
-        const snapshotWasCurrent = entry?.STMB_sidePromptRegeneration?.version === 2
-            && fingerprintRollbackEntry(entry, { excludeSidePromptSnapshot: true })
-                === entry.STMB_sidePromptRegeneration.writtenFingerprint;
+        const snapshotWasCurrent = matchesSidePromptSnapshot(entry);
         if (
             entry?.STMB_chatId !== undefined &&
             entry?.STMB_chatId !== null &&

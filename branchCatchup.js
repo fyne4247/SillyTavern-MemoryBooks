@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { cloneLorebookForBranch, collectKnownBranchNames } from './branchLorebooks.js';
 import { fingerprintRollbackChatPrefix as prefix, fingerprintRollbackEntry as fingerprint,
-    getRollbackEntryRange, isRollbackBaseMemory } from './memoryRollback.js';
+    getRollbackEntryRange, isRollbackBaseMemory, matchesSidePromptSnapshot as snapshotCurrent } from './memoryRollback.js';
 import { getSidePromptHistoryStreamKey, isSidePromptEntryTitle } from './sidePromptHistory.js';
 
 const digest = entry => prefix([{ mes: fingerprint(entry) }], 0);
@@ -12,6 +12,15 @@ const attachmentMode = manual => manual ? 'manual' : 'chat';
 const checkpoints = entry => Object.keys(entry).filter(k => /^STMB_sp_.+_lastMsgId$/.test(k));
 const legacyCheckpoints = ['STMB_tracker_lastMsgId', 'STMB_score_lastMsgId'];
 const bookName = async (ref, file) => 'STMB Branch ' + (await prefix([{ mes: owner(ref, file) }], 0)).replace(':', '-').slice(0, 24);
+
+/** Keep discovery and verification on the same message identity as rollback. */
+export function sharedMessageCount(left, right) {
+    const keys = ['send_date', 'name', 'is_user', 'original_avatar', 'mes', 'swipe_id'];
+    let count = 0;
+    while (count < left.length && count < right.length && left[count] && right[count] &&
+        keys.every(key => (left[count][key] ?? null) === (right[count][key] ?? null))) count++;
+    return count;
+}
 
 function getPreviousMemoryEnd(summaries = [], file) {
     if (!Array.isArray(summaries)) return null;
@@ -29,11 +38,6 @@ function getPreviousMemoryEnd(summaries = [], file) {
 function refreshSnapshot(entry, current) {
     if (current) entry.STMB_sidePromptRegeneration.writtenFingerprint =
         fingerprint(entry, { excludeSidePromptSnapshot: true });
-}
-
-function snapshotCurrent(entry) {
-    return entry.STMB_sidePromptRegeneration?.version === 2 &&
-        entry.STMB_sidePromptRegeneration.writtenFingerprint === fingerprint(entry, { excludeSidePromptSnapshot: true });
 }
 
 function acceptsBinding(meta, bound, name, manual, inherited) {
@@ -140,7 +144,7 @@ async function inheritBook(original, plan, file, name, source, sharedEnd) {
     let hasIncomingEntry = false;
     for (const [id, entry] of Object.entries(data.entries)) {
         // The incoming result is staged below with normal collision checks.
-        if (String(source.uid) === id && fingerprint(original.entries[id]) === fingerprint(source)) {
+        if (source && String(source.uid) === id && fingerprint(original.entries[id]) === fingerprint(source)) {
             hasIncomingEntry = true;
             inheritedReports.push({ id, entry, retained: false, beyondFork: false });
             delete data.entries[id];
@@ -229,10 +233,10 @@ async function stageBranchEntry(seed, source, plan, file, name, end) {
 }
 
 export function createBranchCatchup(io) {
-    async function read(ref, file) {
+    async function read(ref, file, signal) {
         const records = await io.post('/api/chats/get', {
             avatar_url: ref.avatarUrl, ch_name: ref.characterName, file_name: file,
-        });
+        }, signal);
         if (!Array.isArray(records) || !records[0]?.chat_metadata) return null;
         return { meta: records[0].chat_metadata, messages: records.slice(1) };
     }
@@ -274,9 +278,7 @@ export function createBranchCatchup(io) {
             const linked = links.has(file) || meta.main_chat === file || other.meta.main_chat === ref.fileName ||
                 (meta.main_chat && meta.main_chat === other.meta.main_chat) || collectKnownBranchNames(other.messages).has(ref.fileName);
             // Never infer kinship from a stock greeting alone.
-            let shared = 0;
-            while (shared < messages.length && shared < other.messages.length &&
-                Object.entries(messages[shared]).every(([k, v]) => (v ?? null) === (other.messages[shared]?.[k] ?? null))) shared++;
+            const shared = sharedMessageCount(messages, other.messages);
             if (shared < (linked ? 1 : 2)) continue;
             const bound = binding(other.meta, manual);
             targets.push({ file, shared, sharedHash: bound ? await prefix(messages, shared - 1) : null, bound, sharedBook: (uses.get(bound) || 0) > 1 });
@@ -393,10 +395,15 @@ export function createBranchCatchup(io) {
         const meta = io.meta();
         const bound = binding(meta, manual);
         const generated = await bookName(ref, file);
-        const name = bound && bound !== generated && io.names().includes(bound) &&
-            (await io.load(bound))?.[marker]?.owner === owner(ref, file) ? bound : generated;
-        if (!name || !io.names().includes(name)) return;
-        const book = await io.load(name);
+        const pending = io.names().includes(generated) ? await io.load(generated) : null;
+        const state = pending?.[marker];
+        // A formerly independent book may now be shared. Only a verified,
+        // not-yet-attached backfill copy can supersede its own marked source.
+        const split = state?.backfillSplit && state.owner === owner(ref, file) && state.manual === manual &&
+            acceptsBinding(meta, bound, generated, manual, state.inherited);
+        const current = !split && bound && bound !== generated && io.names().includes(bound) ? await io.load(bound) : null;
+        const name = current?.[marker]?.owner === owner(ref, file) ? bound : generated;
+        const book = name === generated ? pending : current;
         if (book?.[marker]?.owner !== owner(ref, file)) return;
         await reconcileActiveBook(meta, bound, file, name, manual, book, name === generated);
     }
@@ -432,5 +439,12 @@ export function createBranchCatchup(io) {
         } else if (bound === name && !rememberAttachment) return;
         await io.saveMeta();
     }
-    return { prepare, withPreviousMemories, distribute, attach };
+    return { prepare, withPreviousMemories, distribute, attach, read };
 }
+
+// The full backfill uses the same ownership, attachment and inheritance rules.
+export {
+    marker as branchBookMarker, owner as branchBookOwner, binding as branchBookBinding,
+    bookName as branchBookName, acceptsBinding as acceptsBranchBinding,
+    inheritBook as inheritBranchBook, getReportCheckpointEnd, snapshotCurrent as isCurrentReport,
+};

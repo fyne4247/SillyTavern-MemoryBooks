@@ -1,0 +1,319 @@
+// Copyright (C) 2024–2026 Aiko Hanasaki
+// SPDX-License-Identifier: AGPL-3.0-only
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import vm from 'node:vm';
+import { readFileSync } from 'node:fs';
+import * as profiles from './profileSelection.js';
+import * as groups from './groupChatPolicy.js';
+import * as history from './sidePromptHistory.js';
+import * as regeneration from './memoryRegeneration.js';
+import * as sets from './sidePromptSetDefaults.js';
+import { fingerprintRollbackEntry, matchesSidePromptSnapshot } from './memoryRollback.js';
+import { createBranchBackfill } from './branchBackfill.js';
+import { createBranchCatchup, branchBookName, isCurrentReport } from './branchCatchup.js';
+
+// Exercise the real compiler, prompt builders, history resolution, entry staging
+// and attachment, with network, host globals and AI calls replaced.
+function loadModule(file, deps, exports, overrides = '') {
+    const code = readFileSync(new URL(file, import.meta.url), 'utf8')
+        .replace(/^import[\s\S]*?;\r?\n/gm, '').replace(/^[ \t]*export /gm, '');
+    Object.assign(deps, vm.runInNewContext('(function () {\n' + code + '\n' + overrides +
+        '\nreturn { ' + exports + ' }; })()', deps, { filename: file }));
+}
+
+function harness() {
+    const messages = ['hello', 'first', 'second', 'third'].map((mes, i) => ({
+        name: i % 2 ? 'Speaker' : 'Guide', is_user: !!(i % 2), mes, send_date: 100 + i,
+    }));
+    const copies = { A: messages, B: structuredClone(messages) };
+    copies.B[3].mes = 'unique ending';
+    const meta = { A: { STMemoryBooks: {} }, B: { STMemoryBooks: {}, main_chat: 'A' } };
+    const settings = {
+        moduleSettings: { sidePromptVersioningEnabled: true, defaultMemoryCount: 1, tokenWarningThreshold: 30000 },
+        profiles: [{ profileKey: 'one', connection: { api: 'current_st' }, name: 'Primary',
+            prompt: 'Write for {{user}} and {{char}}.', titleFormat: '[000] {{user}} / {{title}}' },
+        { profileKey: 'two', connection: { api: 'custom', model: 'other' }, name: 'Other', prompt: 'Custom {{group}}.' }],
+    };
+    const reports = [{
+        key: 'quest', name: 'Quest', enabled: true, prompt: 'Update {{user}} and {{char}}.', responseFormat: 'Notes on {{user}}',
+        triggers: { onInterval: { visibleMessages: 2 } },
+        settings: { saveAllVersions: true, lorebook: { entryKeywords: '{{char}}, {{user}}' } },
+    }];
+    const task = { signal: new AbortController().signal, throwIfStopped() {} };
+    const calls = [];
+    const saves = [];
+    const cache = new Map();
+    const books = {};
+    const disk = value => JSON.parse(JSON.stringify(value));
+    const io = {
+        ref: () => ({ type: 'character', avatarUrl: 'guide.png', fileName: 'A', characterName: 'Guide' }),
+        manual: () => false, locked: () => false, messages: () => messages, meta: () => meta.A,
+        async post(path, { file_name, name }) {
+            if (path === '/api/characters/chats') {
+                return Object.keys(copies).map(file => ({ file_name: file + '.jsonl', chat_metadata: disk(meta[file]) }));
+            }
+            if (path === '/api/chats/get') return disk([{ chat_metadata: meta[file_name] }, ...copies[file_name]]);
+            if (path === '/api/worldinfo/list') return Object.keys(books).map(file_id => ({ file_id }));
+            if (path === '/api/worldinfo/get') return disk(books[name] || { entries: {} });
+            assert.fail(path);
+        },
+        names: () => Object.keys(books), load: name => disk(books[name]),
+        lane: (_, work) => work(), refresh() {}, saveMeta() {},
+        async save(name, data) {
+            cache.set(name, data);
+            saves.push(name);
+            books[name] = disk(data);
+        },
+    };
+    const deps = {
+        structuredClone, console: { log() {}, warn() {}, error() {}, debug() {} }, window: {}, newWorldInfoEntryTemplate: {},
+        newWorldInfoEntryDefinition: { characterFilter: { default: [] } },
+        ...profiles, ...history, ...regeneration, ...groups, ...sets, fingerprintRollbackEntry, matchesSidePromptSnapshot,
+        createBranchBackfill, name1: 'Active only', power_user: { personas: { locked: 'Branch user' } },
+        chat: [{ mes: 'DO NOT READ', name: 'Active only' }], extension_settings: { STMemoryBooks: settings },
+        worldInfoCache: cache, getStmbChatKey: ref => ref.fileName, isStmbQueueRestoring: () => false,
+        hasPendingProgress: () => false, getActiveStmbJobsSnapshot: () => [], hasActiveStmbSidePromptLane: () => false,
+        getCurrentApiInfo: () => ({ completionSource: 'test' }), getUIModelSettings: () => ({ model: 'default' }),
+        resolveEffectiveConnectionFromProfile: profile => profile.effectiveConnection,
+        normalizeCompletionSource: value => value,
+        isStmbStopError: () => false, autoCompactOutput: async ({ original }) => original,
+        requestWithStmbTimeout: (signal, work) => work(signal), estimateTokens: text => ({ total: text.length }),
+        clampInt: value => Number(value), CONTEXT_NONE_KEY: '__none__', getContextSetting: async () => null,
+        translate: text => text, tr: (_, text) => text, i18n: (_, text) => text, __st_t_tag: String.raw,
+        createWorldInfoEntry: (name, data) => {
+            const uid = Object.keys(data.entries).length;
+            return data.entries[uid] = { uid, disable: false };
+        },
+        moment: () => ({ format: () => 'time' }), isReportTitle: history.isSidePromptEntryTitle,
+        extractMacroTokens: text => text.match(/{{[^{}]+}}/g) || [], listTemplates: async () => reports,
+        state: { calls, reports },
+    };
+    loadModule('chatcompile.js', deps, 'compileScene, toReadableText');
+    loadModule('stmemory.js', deps, 'createMemory, appendAdditionalContextSection', `
+        generateMemoryWithAI = async (prompt, profile) => {
+            state.calls.push({ type: 'memory', prompt, model: profile.effectiveConnection.model });
+            return { title: 'New memory', content: 'Summary ' + state.calls.length, keywords: ['guide'] };
+        };
+    `);
+    loadModule('addlore.js', deps, 'addMemoryToLorebook, upsertLorebookEntryByTitle');
+    loadModule('sidePrompts.js', deps, 'branchReportRecipes, generateBranchReport, stageBranchReport', `
+        runLLM = async (prompt, conn) => {
+            state.calls.push({ type: 'report', prompt, model: conn.model });
+            return 'Report ' + state.calls.length;
+        };
+    `);
+    loadModule('branchBackfillRuntime.js', deps, 'createBackfillRuntime');
+    const engine = deps.createBackfillRuntime({ io, catchup: createBranchCatchup(io), task, settings, getPrompt: p => p.prompt });
+    const scan = (mode = 'both') => engine.scan({ mode, interval: 2 });
+    const run = (plan, files = ['A', 'B'], progress) => engine.run(plan, new Set(files), progress);
+    return { deps, settings, meta, copies, reports, books, cache, saves, calls, scan, run, io };
+}
+
+test('real staged memories and versioned reports use the right transcript and survive a JSON save and rescan', async () => {
+    const h = harness();
+    const plan = await h.scan();
+    assert.deepEqual(plan.branches.map(b => b.blocked), [undefined, undefined]);
+    assert.equal(h.calls.length, 0);
+    assert.equal(h.saves.length, 0);
+    const result = await h.run(plan);
+    assert.deepEqual(result.failed, []);
+    assert.equal(result.completed, 8);
+    assert.equal(result.generated, 6);
+    assert.equal(result.shared, 2);
+    assert.equal(h.calls.length, 6);
+    assert.equal(h.saves.length, 8);
+    assert.ok(h.calls.every(c => !c.prompt.includes('Active only') && !c.prompt.includes('DO NOT READ')));
+    assert.equal(h.calls.filter(c => c.prompt.includes('unique ending')).length, 2);
+    assert.ok(h.calls.some(c => c.type === 'memory' && c.prompt.includes('Summary 1')));
+    assert.ok(h.calls.some(c => c.type === 'report' && c.prompt.includes('Report 2')));
+    for (const branch of plan.branches) {
+        const entries = Object.values(h.books[branch.name].entries);
+        const memories = entries.filter(e => e.stmemorybooks);
+        assert.deepEqual(memories.map(e => e.STMB_chatId), [branch.file, branch.file]);
+        assert.deepEqual(memories.map(e => e.comment), ['001 Speaker / New memory', '002 Speaker / New memory']);
+        const reports = entries.filter(e => e.STMB_sidePromptHistory);
+        assert.deepEqual(reports.map(e => e.disable), [true, false]);
+        assert.deepEqual(reports.map(e => e.STMB_sidePromptHistory.sequence), [1, 2]);
+        assert.deepEqual(reports[1].key, ['Guide', 'Speaker']);
+        assert.ok(reports.every(e => isCurrentReport(e) && e.STMB_sidePromptRegeneration.chatId === branch.file));
+        assert.equal(reports[1].STMB_sidePromptRegeneration.priorContent, reports[0].content);
+    }
+    assert.equal(h.meta.A.STMemoryBooks.highestMemoryProcessed, 3);
+    assert.equal(h.meta.B.world_info, undefined);
+    const retry = await h.scan();
+    assert.deepEqual(retry.branches.map(b => b.protectedReports), [0, 0]);
+    assert.equal((await h.run(retry)).total, 0);
+});
+
+test('the selected profile and locked persona follow each chat, even before the fork', async () => {
+    const h = harness();
+    h.meta.B.persona = 'locked';
+    h.meta.B.STMemoryBooks.memoryProfileKey = 'two';
+    const result = await h.run(await h.scan());
+    assert.equal(result.shared, 0);
+    assert.equal(result.completed, 8);
+    assert.equal(h.calls.filter(c => c.model === 'other').length, 4);
+    assert.ok(h.calls.some(c => c.prompt.includes('Custom Guide.')));
+    assert.ok(h.calls.some(c => c.prompt.includes('Update Branch user and Guide.')));
+    assert.ok(h.calls.some(c => c.prompt.includes('Write for Speaker and Guide.')));
+});
+
+test('new backfill entries match the host filter format and earlier unfiltered reports survive its migration', async () => {
+    const h = harness();
+    const plan = await h.scan();
+    await h.run(plan, ['A']);
+    const entries = Object.values(h.books[plan.root.name].entries);
+    assert.ok(entries.every(e => Array.isArray(e.characterFilter) && !e.characterFilter.length));
+    // Before the host's array-based character filter, unfiltered reports
+    // omitted the field. On load SillyTavern adds it without updating STMB.
+    const last = entries.find(e => e.STMB_sidePromptHistory && !e.disable);
+    delete last.characterFilter;
+    last.STMB_sidePromptRegeneration.writtenFingerprint = fingerprintRollbackEntry(last, { excludeSidePromptSnapshot: true });
+    last.characterFilter = [];
+    h.cache.clear();
+    h.copies.A.push(...structuredClone(h.copies.A.slice(0, 2)));
+    const resume = await h.scan();
+    assert.equal(resume.root.protectedReports, 0);
+    assert.equal(resume.root.reports.length, 1);
+    assert.equal((await h.run(resume, ['A'])).completed, 2);
+    assert.ok(h.calls.at(-1).prompt.includes(last.content));
+    const versions = Object.values(h.books[plan.root.name].entries).filter(e => e.STMB_sidePromptHistory);
+    assert.ok(versions.every(isCurrentReport));
+    last.characterFilter = [{ name: 'Other', state: 'excluded' }];
+    assert.equal(isCurrentReport(last), false);
+    last.characterFilter = [];
+    last.content = 'edited';
+    assert.equal(isCurrentReport(last), false);
+});
+
+test('do not substitute the active chat for a missing profile, unresolved macro or context', async () => {
+    const h = harness();
+    h.meta.A.STMemoryBooks.memoryProfileKey = 'gone';
+    h.meta.B.STMemoryBooks.contextSettingKey = 'missing';
+    assert.deepEqual((await h.scan()).branches.map(b => b.blocked), ['profile', 'profile']);
+    delete h.meta.A.STMemoryBooks.memoryProfileKey;
+    h.settings.profiles[0].prompt = 'use {{lastMessage}}';
+    assert.equal((await h.scan()).root.blocked, 'profile');
+    h.reports[0].responseFormat = '{{getvar::private}}';
+    const plan = await h.scan('sideprompts');
+    assert.equal(plan.root.protectedReports, 1);
+    assert.equal((await h.run(plan)).total, 0);
+    assert.equal(h.calls.length, 0);
+    assert.equal(h.saves.length, 0);
+});
+
+test('respect paused, externally targeted or modified reports, and skip generation above the token warning', async () => {
+    const h = harness();
+    h.meta.B.STMemoryBooks.sidePromptLorebookOverrides = { quest: 'Other book' };
+    h.deps.hasActiveStmbSidePromptLane = key => key === 'A';
+    assert.deepEqual((await h.scan()).branches.map(b => b.protectedReports), [1, 1]);
+    h.deps.hasActiveStmbSidePromptLane = () => false;
+    h.settings.moduleSettings.tokenWarningThreshold = 1;
+    const restricted = await h.run(await h.scan());
+    assert.deepEqual(restricted.failed.map(b => b.reason), ['threshold', 'threshold']);
+    assert.equal(h.calls.length, 0);
+    h.settings.moduleSettings.tokenWarningThreshold = 30000;
+    assert.equal((await h.run(await h.scan('sideprompts'))).completed, 2);
+    const book = h.books[await branchBookName(h.io.ref(), 'A')];
+    book.entries[1].content = 'hand edit';
+    h.cache.clear();
+    assert.equal((await h.scan()).root.protectedReports, 1);
+    assert.equal(h.saves.length, 2);
+});
+
+test('use each chat’s own set and resolve its item labels, fields and stored values outside the open chat', async () => {
+    const h = harness();
+    const tpl = h.reports[0];
+    tpl.prompt = 'Act for {{subject}}';
+    tpl.settings.lorebook.entryKeywords = '{{subject}}';
+    h.meta.B.persona = 'locked';
+    h.meta.B.STMemoryBooks.sidePromptAfterMemorySetKey = 'local';
+    h.deps.FILE_NAMES = { SIDE_PROMPTS_FILE: 'templates' };
+    h.deps.state.sets = { local: { key: 'local', name: 'Set', items: [
+        { promptKey: 'quest', label: 'First {{user}}', runtimeMacros: { '{{subject}}': '{{user}}' } },
+        { promptKey: 'quest', label: 'Second {{user}}', runtimeMacros: { '{{subject}}': '{{user}}' } },
+        { promptKey: 'quest', label: 'Third', runtimeMacros: { '{{subject}}': '{{lastMessage}}' } },
+    ] } };
+    loadModule('sidePromptsManager.js', h.deps, 'resolveSetItemsForRun, listTemplates',
+        'cachedDoc = { prompts: { quest: state.reports[0] }, sets: state.sets };');
+    const plan = await h.scan('sideprompts');
+    assert.equal(plan.root.protectedReports, 1);
+    const b = plan.branches[1];
+    assert.equal(b.protectedReports, 1);
+    const result = await h.run(plan);
+    assert.deepEqual(result.failed, []);
+    assert.equal(result.completed, 4);
+    assert.ok(h.calls.every(c => c.prompt.includes('Act for Branch user')));
+    const heads = Object.values(h.books[b.name].entries).filter(e => !e.disable);
+    assert.deepEqual(heads.map(e => e.STMB_sidePromptHistory.titleBase), ['First Branch user', 'Second Branch user']);
+    assert.deepEqual(heads.map(e => e.key), [['Branch user'], ['Branch user']]);
+    assert.ok(heads.every(e => e.STMB_sidePromptRegeneration.runtimeMacros['{{subject}}'] === 'Branch user'));
+});
+
+test('missing or invalid prompt files are never created or repaired from a preview', async () => {
+    const requests = [];
+    let status = 404;
+    const deps = {
+        FILE_NAMES: { PROMPTS_FILE: 'summaries', SIDE_PROMPTS_FILE: 'templates' },
+        DISPLAY_NAME_DEFAULTS: {}, getRequestHeaders: () => ({}),
+        getBuiltInPresetPrompts: () => ({ summary: 'Built-in' }), getDefaultPrompt: () => 'default',
+        fetch: async (url, options) => {
+            requests.push(options.method);
+            return { ok: status === 200, status, text: async () => 'invalid' };
+        },
+    };
+    loadModule('summaryPromptManager.js', deps, 'getPrompt');
+    loadModule('sidePromptsManager.js', deps, 'loadSidePrompts');
+    const options = { readOnly: true };
+    assert.equal(await deps.getPrompt('summary', null, options), 'Built-in');
+    assert.equal(await deps.getPrompt('deleted', null, options), '');
+    for (status of [200, 503]) {
+        await assert.rejects(deps.getPrompt('summary', null, options));
+        await assert.rejects(deps.loadSidePrompts(options));
+    }
+    assert.deepEqual(requests, Array(6).fill('GET'));
+});
+
+test('a lane paused after preview cannot start, and progress never carries the profile or prompt', async () => {
+    const h = harness();
+    const plan = await h.scan();
+    h.deps.hasActiveStmbSidePromptLane = key => key === 'A';
+    const progress = [];
+    const result = await h.run(plan, ['A'], event => progress.push(event));
+    assert.deepEqual(result.failed, [{ file: 'A', reason: 'busy' }]);
+    assert.deepEqual(progress[0].op, { kind: 'memory', start: 0, end: 1 });
+    assert.equal(h.saves.length, 0);
+    assert.equal(h.calls.length, 0);
+});
+
+test('a missing side prompt context does not suppress valid memories', async () => {
+    const h = harness();
+    h.reports[0].settings.additionalContext = { enabled: true, mode: 'fixed', contextSettingKey: 'gone' };
+    const plan = await h.scan();
+    assert.equal(plan.root.protectedReports, 1);
+    assert.equal((await h.run(plan)).completed, 4);
+    assert.ok(h.calls.every(call => call.type === 'memory'));
+});
+
+test('do not expand the open chat’s variables in a selected regex or silently switch a missing override to profile zero', async () => {
+    const h = harness();
+    const opts = h.settings.moduleSettings;
+    opts.useRegex = true;
+    opts.selectedRegexOutgoing = ['idx:0'];
+    h.deps.getRegexScripts = () => [{ replaceString: '{{getvar::story}}' }];
+    assert.equal((await h.scan()).root.blocked, 'profile');
+    h.deps.getRegexScripts = () => [{ replaceString: '{{match}}' }];
+    h.reports[0].settings.overrideProfileEnabled = true;
+    h.reports[0].settings.overrideProfileIndex = null;
+    assert.equal((await h.scan()).root.protectedReports, 1);
+    h.reports[0].settings.overrideProfileIndex = 1;
+    const plan = await h.scan();
+    assert.equal(plan.root.protectedReports, 0);
+    assert.equal(plan.root.profile, 'Primary / Other');
+    assert.equal(h.calls.length, 0);
+    opts.useRegex = false;
+    assert.equal((await h.run(await h.scan(), ['A'])).completed, 4);
+    assert.deepEqual(h.calls.filter(c => c.type === 'report').map(c => c.model), ['other', 'other']);
+});

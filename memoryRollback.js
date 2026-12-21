@@ -131,6 +131,17 @@ export function fingerprintRollbackEntry(entry, { excludeSidePromptSnapshot = fa
     return JSON.stringify(stableValue(copy));
 }
 
+/** SillyTavern adds an empty character filter when loading unfiltered legacy entries. */
+export function matchesSidePromptSnapshot(entry) {
+    const snapshot = entry?.[SIDE_PROMPT_SNAPSHOT_KEY];
+    if (snapshot?.version !== 2) return false;
+    const matches = value => fingerprintRollbackEntry(value, { excludeSidePromptSnapshot: true }) === snapshot.writtenFingerprint;
+    if (matches(entry)) return true;
+    if (!Array.isArray(entry.characterFilter) || entry.characterFilter.length) return false;
+    const { characterFilter, ...legacy } = entry;
+    return matches(legacy);
+}
+
 /** Remap copied Side Prompt history and rollback snapshots to the child chat. */
 export function remapSidePromptChatIdentity(entry, parentChatId, childChatId, options = {}) {
     const parent = String(parentChatId || '').trim();
@@ -138,9 +149,7 @@ export function remapSidePromptChatIdentity(entry, parentChatId, childChatId, op
     if (!entry || !parent || !child || parent === child) return entry;
     const snapshotKey = SIDE_PROMPT_SNAPSHOT_KEY;
     const historyKey = SIDE_PROMPT_HISTORY_KEY;
-    const snapshotWasCurrent = options.snapshotWasCurrent ?? (entry[snapshotKey]?.version === 2
-        && fingerprintRollbackEntry(entry, { excludeSidePromptSnapshot: true })
-            === entry[snapshotKey].writtenFingerprint);
+    const snapshotWasCurrent = options.snapshotWasCurrent ?? matchesSidePromptSnapshot(entry);
     const remapHistory = history => {
         if (!history || typeof history !== 'object') return;
         if (String(history.chatId || '') === parent) history.chatId = child;

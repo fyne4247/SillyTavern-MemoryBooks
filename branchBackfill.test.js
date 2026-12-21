@@ -1,0 +1,445 @@
+// Copyright (C) 2024–2026 Aiko Hanasaki
+// SPDX-License-Identifier: AGPL-3.0-only
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createBranchBackfill, missingMemoryRanges } from './branchBackfill.js';
+import { branchBookName, createBranchCatchup } from './branchCatchup.js';
+import { buildSidePromptHistoryRequest } from './sidePromptHistory.js';
+import { buildSidePromptRegenerationSnapshot } from './memoryRegeneration.js';
+
+function fork(base, shared, length, label) {
+    return [...structuredClone(base.slice(0, shared)), ...Array.from({ length: length - shared },
+        (_, i) => ({ mes: label + (i + shared), name: 'Speaker', send_date: i + shared, swipe_id: 0 }))];
+}
+const memory = (file, start, end, uid = 0, content = 'existing') => ({
+    uid, comment: 'Memory ' + start, stmemorybooks: true, STMB_chatId: file, STMB_start: start, STMB_end: end, content,
+});
+const report = (file, key, end, uid = 1, content = 'prior') => {
+    const entry = { uid, comment: key, content, ['STMB_sp_' + key + '_lastMsgId']: end };
+    entry.STMB_sidePromptRegeneration = buildSidePromptRegenerationSnapshot({
+        templateKey: key, writtenEntry: entry, compiledScene: { metadata: { sceneStart: 0, sceneEnd: end, chatId: file } },
+    });
+    return entry;
+};
+
+function fixture({ manual = false, hooks = {}, root = 'A' } = {}) {
+    const A = fork([], 0, 10, 'A');
+    const B = fork(A, 5, 11, 'B');
+    const chats = { A, B, C: fork(B, 9, 10, 'C'), D: fork(A, 1, 9, 'D') };
+    const meta = Object.fromEntries(Object.keys(chats).map(file => [file, { STMemoryBooks: {} }]));
+    const books = {};
+    const saved = [];
+    const calls = [];
+    const compiled = [];
+    const state = { active: root, manual, hooks, chats, meta, books, saved, calls, compiled };
+    const ref = () => ({ type: 'character', avatarUrl: 'avatar.png', fileName: state.active });
+    function bind(file, name) {
+        if (manual) meta[file].STMemoryBooks.manualLorebook = name;
+        else meta[file].world_info = name;
+    }
+    const bound = file => manual ? meta[file].STMemoryBooks.manualLorebook : meta[file].world_info;
+    const fake = {
+        ref, locked: () => !!state.locked, manual: () => state.manual,
+        meta: () => meta[state.active], messages: () => chats[state.active],
+        names: () => Object.keys(books), cached: name => state.cache?.[name],
+        load: async name => structuredClone(books[name]),
+        post: async (url, body) => {
+            assert.equal(url, '/api/worldinfo/get');
+            return structuredClone(books[body.name] || { entries: {} });
+        },
+        lane: async (_, work) => { await hooks.beforeSave?.(state); return work(); },
+        save: async (name, data) => {
+            await hooks.save?.(state, name, data);
+            books[name] = structuredClone(data);
+            saved.push(name);
+        },
+        refresh() {}, saveMeta() {}, warn: assert.fail,
+    };
+    const distribution = createBranchCatchup(fake);
+    const io = {
+        ...fake, attach: distribution.attach,
+        list: async () => Object.keys(chats).map(file => ({ file_name: file + '.jsonl', chat_metadata: structuredClone(meta[file]) })),
+        read: async (_, file) => chats[file] && structuredClone({ meta: meta[file], messages: chats[file] }),
+        busy: ref => state.busy === ref.fileName,
+        check: () => { if (state.stop) throw Error('cancelled'); },
+        configure: async (chat, mode) => {
+            const settings = chat.meta.STMemoryBooks || {};
+            const profile = settings.memoryProfileKey || 'standard';
+            const memory = mode === 'sideprompts' ? null :
+                { identity: [profile, settings.contextSettingKey], previous: state.previous || 0, includeHidden: !!state.unhide };
+            const reports = mode === 'memories' ? [] : (state.trackers || []).map(([key, interval]) => ({
+                key, interval, identity: [key, profile], previous: state.previous || 0, includeHidden: !interval,
+                history: buildSidePromptHistoryRequest({ key, name: key }, {}, { chatRef: chat.ref, chatId: chat.file }, key, [key]),
+            }));
+            return { memory, reports, profile };
+        },
+        generate: async (chat, op, context) => {
+            const { kind, start, end } = op;
+            calls.push({ file: chat.file, kind, start, end, ...context });
+            await hooks.generate?.(state, chat, op);
+            const scene = chat.messages.slice(start, end + 1).filter(m => op.recipe.includeHidden || !m.is_system);
+            return [context.prior, ...scene.map(m => m.mes)].filter(Boolean).join(' ');
+        },
+        stage: async (chat, op, context, output) => {
+            const data = structuredClone(chat.data);
+            const { kind, start, end, recipe } = op;
+            let uid = 0;
+            while (Object.hasOwn(data.entries, uid)) uid++;
+            const old = Object.values(data.entries).find(e => e.comment === recipe.key);
+            const entry = kind === 'memory' ? memory(chat.file, start, end, uid, output)
+                : report(chat.file, recipe.key, end, old?.uid ?? uid, output);
+            data.entries[entry.uid] = entry;
+            compiled.push({ file: chat.file, start, end, output, ...context });
+            return { data, entry };
+        },
+    };
+    const api = createBranchBackfill(io);
+    const scan = (mode = 'memories', interval = 4) => api.scan({ mode, interval });
+    const run = (plan, files = plan.branches.map(b => b.file)) => api.run(plan, new Set(files));
+    const open = async file => { state.active = file; await distribution.attach(manual); return books[bound(file)]; };
+    return Object.assign(state, { io, scan, run, open, bind, ref, bound });
+}
+
+test('plan memory gaps without truncating the tail or duplicating overlapping saved ranges', () => {
+    assert.deepEqual(missingMemoryRanges(17, 4, [{ start: 6, end: 9 }, { start: 8, end: 11 }]), [
+        { start: 0, end: 3 }, { start: 4, end: 5 }, { start: 12, end: 15 }, { start: 16, end: 16 },
+    ]);
+    assert.deepEqual(missingMemoryRanges(10, 4, [{ start: 0, end: 7 }], 6), [{ start: 8, end: 9 }]);
+    assert.throws(() => missingMemoryRanges(5, 0, []));
+});
+
+for (const manual of [false, true]) {
+    test('nested branches generate every unique continuation once and rerun without new calls, manual=' + manual, async () => {
+        const f = fixture({ manual });
+        const before = structuredClone(f.chats);
+        const plan = await f.scan();
+        assert.deepEqual(plan.branches.map(b => b.file), ['A', 'B', 'C']);
+        assert.deepEqual(f.calls, []);
+        assert.deepEqual(f.books, {});
+        const result = await f.run(plan);
+        assert.deepEqual(result.failed, []);
+        assert.equal(result.completed, 9);
+        assert.equal(result.generated, 6);
+        assert.equal(result.shared, 3);
+        assert.equal(f.active, 'A');
+        assert.deepEqual(f.chats, before);
+        assert.equal(f.bound('B'), undefined);
+        assert.equal(f.meta.A.STMemoryBooks.highestMemoryProcessed, 9);
+        const rerun = await f.run(await f.scan());
+        assert.equal(rerun.total, 0);
+        assert.equal(f.calls.length, 6);
+        for (const file of ['A', 'B', 'C']) {
+            const book = await f.open(file);
+            const entries = Object.values(book.entries);
+            assert.ok(entries.every(e => e.STMB_chatId === file));
+            assert.equal(entries.map(e => e.content).join(' '), f.chats[file].map(m => m.mes).join(' '));
+            assert.equal(f.meta[file].STMemoryBooks.highestMemoryProcessed, f.chats[file].length - 1);
+        }
+        assert.equal(await f.open('D'), undefined);
+    });
+}
+
+test('explicit links reach greeting-only descendants, unrelated greetings and changed swipe identities stay separate', async () => {
+    const f = fixture();
+    f.chats.B[4].extra = { branches: ['D'] };
+    f.chats.C[0].swipe_id = 1;
+    const plan = await f.scan();
+    assert.deepEqual(plan.branches.map(b => b.file), ['A', 'B', 'D']);
+    const result = await f.run(plan, ['D']);
+    assert.equal(result.generated, 3);
+    assert.ok(f.calls.every(call => call.file === 'D'));
+    assert.equal(f.bound('A'), undefined);
+});
+
+test('past context is sequential and never includes a later saved memory, even when filling an early hole', async () => {
+    const f = fixture();
+    f.previous = 2;
+    f.books.local = { entries: { 2: memory('A', 8, 9, 2, 'private ending'), 0: memory('A', 0, 1, 0, 'edited') } };
+    f.bind('A', 'local');
+    const plan = await f.scan();
+    assert.deepEqual(plan.root.memories.map(op => [op.start, op.end]), [[2, 5], [6, 7]]);
+    await f.run(plan, ['A']);
+    assert.deepEqual(f.calls.map(call => call.previous.map(m => m.content)), [['edited'], ['edited', 'A2 A3 A4 A5']]);
+    assert.equal(f.books.local.entries[2].content, 'private ending');
+    assert.equal(f.books.local.entries[0].content, 'edited');
+});
+
+test('all branches sharing a book split independently and preserve the untouched original', async () => {
+    const f = fixture();
+    f.bind('A', 'shared');
+    f.bind('B', 'shared');
+    f.bind('C', 'shared');
+    const original = { entries: { 0: memory('A', 0, 3), 1: memory('A', 4, 7, 1, 'A only'), 2: memory('A', 8, 9, 2) } };
+    f.books.shared = structuredClone(original);
+    const result = await f.run(await f.scan());
+    assert.deepEqual(result.failed, []);
+    assert.deepEqual(f.books.shared, original);
+    assert.equal(f.saved.includes('shared'), false);
+    assert.equal((await f.open('A')).entries[1].content, 'A only');
+    for (const file of ['B', 'C']) {
+        const book = await f.open(file);
+        assert.equal(book.entries[0].content, 'existing');
+        assert.equal(book.entries[0].STMB_chatId, file);
+        assert.equal(book.entries[1].content, 'A4 B5 B6 B7');
+    }
+});
+
+test('manual boundaries, hidden-only chunks, profiles and edited input context constrain sharing', async () => {
+    const f = fixture();
+    f.meta.A.STMemoryBooks = { highestMemoryProcessed: 3, highestMemoryProcessedManuallySet: true };
+    f.meta.B.STMemoryBooks.memoryProfileKey = 'alternative';
+    f.meta.C.STMemoryBooks.contextSettingKey = 'other';
+    f.chats.A.slice(4, 8).forEach(m => m.is_system = true);
+    const plan = await f.scan();
+    assert.equal(plan.root.hidden, 1);
+    const result = await f.run(plan);
+    assert.equal(result.shared, 0);
+    assert.equal(f.meta.A.STMemoryBooks.highestMemoryProcessed, 3);
+    assert.deepEqual(f.calls.filter(c => c.file === 'A').map(c => c.start), [8]);
+    f.unhide = true;
+    await f.run(await f.scan(), ['A']);
+    assert.equal(f.calls.at(-1).start, 4);
+    assert.equal(f.chats.A[4].is_system, true);
+});
+
+test('own interval and after-memory histories advance in order, with the last partial visible interval left alone', async () => {
+    const f = fixture();
+    f.trackers = [['interval', 4], ['after', null]];
+    const result = await f.run(await f.scan('both'));
+    assert.deepEqual(result.failed, []);
+    assert.equal(result.completed, 24);
+    assert.equal(result.shared, 9);
+    for (const file of ['A', 'B', 'C']) {
+        const entries = Object.values((await f.open(file)).entries);
+        for (const key of ['interval', 'after']) {
+            const expected = key === 'interval' ? 8 : f.chats[file].length;
+            const entry = entries.find(e => e.comment === key);
+            assert.equal(entry.content, f.chats[file].slice(0, expected).map(m => m.mes).join(' '));
+            assert.equal(entry.STMB_sidePromptRegeneration.chatId, file);
+        }
+    }
+    assert.equal((await f.run(await f.scan('both'))).total, 0);
+});
+
+test('report-only mode reads existing memory ranges and preserves edited reports', async () => {
+    const f = fixture();
+    f.trackers = [['interval', 3], ['after', null]];
+    const edited = report('A', 'interval', 2, 1);
+    edited.content = 'edited by hand';
+    f.bind('A', 'local');
+    f.books.local = { entries: { 0: memory('A', 0, 4), 1: edited, 2: memory('A', 5, 9, 2) } };
+    const plan = await f.scan('sideprompts');
+    assert.equal(plan.root.protectedReports, 1);
+    await f.run(plan, ['A']);
+    assert.deepEqual(f.calls.map(c => [c.kind, c.start, c.end]), [['report', 0, 4], ['report', 5, 9]]);
+    assert.deepEqual(f.books.local.entries[1], edited);
+});
+
+test('a failed save stops only its own branch and the next scan fills only remaining gaps', async () => {
+    let fail = true;
+    const f = fixture({ hooks: { save: (_, name, data) => {
+        if (fail && data.entries[1]?.STMB_chatId === 'B') throw Error('write failed');
+    } } });
+    const result = await f.run(await f.scan());
+    assert.deepEqual(result.failed.map(b => b.file), ['B']);
+    assert.equal(result.completed, 7);
+    fail = false;
+    f.calls.length = 0;
+    const next = await f.run(await f.scan());
+    assert.deepEqual(next.failed, []);
+    assert.deepEqual(f.calls.map(c => [c.file, c.start]), [['B', 4], ['B', 8]]);
+});
+
+test('cancellation during generation leaves earlier saves intact and is resumable', async () => {
+    const f = fixture({ hooks: { generate: state => { if (state.calls.length === 2) state.stop = true; } } });
+    const result = await f.run(await f.scan());
+    assert.equal(result.stopped, true);
+    assert.equal(f.saved.length, 3);
+    assert.equal(result.deferred, true);
+    f.stop = false;
+    const next = await f.run(await f.scan());
+    assert.equal(next.completed, 6);
+    assert.equal(f.calls.slice(2).some(c => c.start === 0), false);
+});
+
+test('current chat switch or queued cancellation while waiting for a write never saves', async () => {
+    for (const action of [state => { state.active = 'D'; }, state => { state.stop = true; },
+        state => { state.chats.A[0].mes = 'edit'; }, state => { state.locked = true; }]) {
+        const f = fixture({ hooks: { beforeSave: action } });
+        const result = await f.run(await f.scan());
+        assert.equal(result.stopped, true);
+        assert.deepEqual(f.saved, []);
+    }
+});
+
+test('a newly shared, changed or busy destination is not overwritten', async () => {
+    for (const change of [
+        s => { s.meta.D.world_info = 'owned'; },
+        s => { s.meta.B.world_info = 'changed'; },
+        s => { s.chats.B[1].mes = 'changed'; },
+        s => { s.chats.B[1].is_system = true; },
+        s => { s.books.owned.entries[0].content = 'edited'; },
+        s => { s.cache = { owned: { entries: {} } }; },
+        s => { s.busy = 'B'; },
+    ]) {
+        const f = fixture({ hooks: { beforeSave: change } });
+        f.bind('B', 'owned');
+        f.books.owned = { entries: { 0: memory('B', 0, 3) } };
+        const result = await f.run(await f.scan(), ['B']);
+        assert.deepEqual(result.failed.map(b => b.file), ['B']);
+        assert.deepEqual(f.saved, []);
+    }
+});
+
+test('skip narrator, busy, foreign or detached books, and reject locked source chats', async () => {
+    const f = fixture();
+    f.locked = true;
+    await assert.rejects(f.scan(), /locked/);
+    f.locked = false;
+    f.busy = 'A';
+    f.meta.B.STMemoryBooks.narratorMode = { enabled: true };
+    f.meta.C.STMemoryBooks.branchCatchupAttachedBooks = { chat: await branchBookName(f.ref(), 'C') };
+    assert.deepEqual((await f.scan()).branches.map(b => b.blocked), ['busy', 'locked', 'book']);
+    f.bind('A', 'foreign');
+    f.books.foreign = { entries: { 0: memory('D', 0, 3) } };
+    assert.equal((await f.scan()).root.blocked, 'book');
+});
+
+test('a child can resume after the original owner has already attached its separate copy', async () => {
+    const f = fixture();
+    f.bind('A', 'shared');
+    f.bind('B', 'shared');
+    f.books.shared = { entries: { 0: memory('A', 0, 3) } };
+    await f.run(await f.scan(), ['A']);
+    assert.notEqual(f.bound('A'), 'shared');
+    const plan = await f.scan();
+    assert.equal(plan.branches.find(b => b.file === 'B').blocked, undefined);
+    const result = await f.run(plan, ['B']);
+    assert.equal(result.completed, 2);
+    assert.equal((await f.open('B')).entries[0].STMB_chatId, 'B');
+    assert.equal(f.books.shared.entries[0].STMB_chatId, 'A');
+    assert.equal(f.saved.includes('shared'), false);
+});
+
+test('verify otherwise indistinguishable missing and empty books against the server list', async () => {
+    for (const exists of [true, false]) {
+        const f = fixture();
+        f.io.bookExists = async () => !exists;
+        if (exists) {
+            f.bind('A', 'empty');
+            f.books.empty = { entries: {} };
+        }
+        const plan = await f.scan();
+        if (exists) assert.equal(plan.root.blocked, 'changed');
+        else assert.equal((await f.run(plan, ['A'])).failed[0].reason, 'changed');
+        assert.equal(f.calls.length, 0);
+        assert.equal(f.saved.length, 0);
+    }
+});
+
+test('unlinked stock opening lines without timestamps are not branch evidence', async () => {
+    const f = fixture();
+    for (const messages of Object.values(f.chats)) delete messages[1].send_date;
+    assert.deepEqual((await f.scan()).branches.map(b => b.file), ['A']);
+    f.meta.B.main_chat = 'A';
+    assert.deepEqual((await f.scan()).branches.map(b => b.file), ['A', 'B']);
+});
+
+test('legacy first-open defaults are harmless but a changed saved chat identity is not', async () => {
+    const f = fixture();
+    const read = f.io.read;
+    f.meta.A.integrity = 'first-open';
+    f.meta.A.STMemoryBooks.narratorMode = { enabled: false };
+    f.io.read = async (ref, file) => file === 'A' ? { meta: {}, messages: structuredClone(f.chats.A) } : read(ref, file);
+    assert.equal((await f.scan()).root.blocked, undefined);
+    f.io.read = read;
+    const plan = await f.scan();
+    f.meta.A.integrity = 'different-chat';
+    const result = await f.run(plan);
+    assert.equal(result.stopped, true);
+    assert.equal(result.reason, 'changed');
+    assert.equal(f.saved.length, 0);
+});
+
+test('overlapping memories advance a report once, while reports without edit evidence are protected', async () => {
+    const f = fixture();
+    f.trackers = [['interval', 2], ['after', null]];
+    f.bind('A', 'saved');
+    const legacy = { uid: 3, comment: 'interval', content: 'user text', STMB_tracker_lastMsgId: 1 };
+    f.books.saved = { entries: {
+        0: memory('A', 0, 4), 1: memory('A', 0, 4, 1), 2: memory('A', 3, 9, 2), 3: legacy,
+    } };
+    const plan = await f.scan('sideprompts');
+    assert.equal(plan.root.protectedReports, 1);
+    assert.deepEqual(plan.root.reports.map(op => [op.start, op.end]), [[0, 4], [5, 9]]);
+    assert.equal((await f.run(plan, ['A'])).completed, 2);
+    assert.deepEqual(f.books.saved.entries[3], legacy);
+    assert.equal(f.books.saved.entries[4].content, f.chats.A.map(m => m.mes).join(' '));
+});
+
+test('a previously backfilled book that is now shared can give its original owner an independent copy', async () => {
+    const f = fixture();
+    f.bind('A', 'local');
+    f.books.local = { entries: { 0: memory('A', 0, 3) } };
+    await f.run(await f.scan(), ['A']);
+    assert.equal(f.meta.A.world_info, 'local');
+    const original = structuredClone(f.books.local);
+    f.bind('B', 'local');
+    const result = await f.run(await f.scan(), ['A', 'B']);
+    assert.deepEqual(result.failed, []);
+    assert.equal(result.deferred, undefined);
+    assert.deepEqual(f.books.local, original);
+    assert.notEqual(f.bound('A'), 'local');
+    const child = await f.open('B');
+    assert.notEqual(f.bound('B'), f.bound('A'));
+    assert.ok(Object.values(child.entries).every(e => e.STMB_chatId === 'B'));
+    assert.equal((await f.run(await f.scan(), ['A', 'B'])).total, 0);
+});
+
+test('books shared through a second binding mode or another chat’s side prompt stay intact', async () => {
+    for (const settings of [{ manualLorebook: 'shared' }, { sidePromptLorebookOverrides: { quest: 'shared' } }]) {
+        const f = fixture();
+        f.bind('A', 'shared');
+        f.meta.D.STMemoryBooks = settings;
+        const original = { entries: { 0: memory('A', 0, 3) } };
+        f.books.shared = structuredClone(original);
+        await f.run(await f.scan(), ['A']);
+        assert.deepEqual(f.books.shared, original);
+        assert.notEqual(f.bound('A'), 'shared');
+    }
+});
+
+test('protect a local edit that arrives during the last server read', async () => {
+    const f = fixture();
+    f.bind('B', 'owned');
+    f.books.owned = { entries: { 0: memory('B', 0, 3) } };
+    const plan = await f.scan();
+    const post = f.io.post;
+    let reads = 0;
+    f.io.post = async (...args) => {
+        const disk = await post(...args);
+        if (++reads === 2) f.cache = { owned: { entries: { 0: memory('B', 0, 3, 0, 'unsaved edit') } } };
+        return disk;
+    };
+    const result = await f.run(plan, ['B']);
+    assert.deepEqual(result.failed, [{ file: 'B', reason: 'changed' }]);
+    assert.deepEqual(f.saved, []);
+    assert.equal(f.cache.owned.entries[0].content, 'unsaved edit');
+});
+
+test('a versioned report from another character with the same chat filename prevents writes and inheritance', async () => {
+    const f = fixture();
+    const entry = report('A', 'quest', 2);
+    entry.STMB_sidePromptHistory = {
+        version: 1, sequence: 1, templateKey: 'quest', chatId: 'A',
+        chatKey: JSON.stringify(['character', 'different.png', 'A']), titleSource: 'name',
+    };
+    f.books.foreign = { entries: { 1: entry } };
+    f.bind('A', 'foreign');
+    assert.equal((await f.scan()).root.blocked, 'book');
+    f.bind('B', 'foreign');
+    const plan = await f.scan();
+    assert.deepEqual(plan.branches.slice(0, 2).map(branch => branch.blocked), ['book', 'book']);
+    assert.equal((await f.run(plan, ['A', 'B'])).total, 0);
+    assert.deepEqual(f.saved, []);
+});
