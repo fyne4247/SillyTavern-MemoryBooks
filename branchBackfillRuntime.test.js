@@ -29,6 +29,8 @@ function harness() {
         name: i % 2 ? 'Speaker' : 'Guide', is_user: !!(i % 2), mes, send_date: 100 + i,
     }));
     const copies = { A: messages, B: structuredClone(messages) };
+    // Set to an array to accept closed-chat saves; left null they fail like an offline server.
+    let chatSaves = null;
     copies.B[3].mes = 'unique ending';
     const meta = { A: { STMemoryBooks: {} }, B: { STMemoryBooks: {}, main_chat: 'A' } };
     const settings = {
@@ -52,13 +54,19 @@ function harness() {
     const io = {
         ref: () => ({ type: 'character', avatarUrl: 'guide.png', fileName: 'A', characterName: 'Guide' }),
         manual: () => false, locked: () => false, messages: () => messages, meta: () => meta.A,
-        async post(path, { file_name, name }) {
+        async post(path, { file_name, name, chat }) {
             if (path === '/api/characters/chats') {
                 return Object.keys(copies).map(file => ({ file_name: file + '.jsonl', chat_metadata: disk(meta[file]) }));
             }
             if (path === '/api/chats/get') return disk([{ chat_metadata: meta[file_name] }, ...copies[file_name]]);
             if (path === '/api/worldinfo/list') return Object.keys(books).map(file_id => ({ file_id }));
             if (path === '/api/worldinfo/get') return disk(books[name] || { entries: {} });
+            if (path === '/api/chats/save' && chatSaves) {
+                chatSaves.push(file_name);
+                meta[file_name] = disk(chat[0].chat_metadata);
+                copies[file_name] = disk(chat.slice(1));
+                return { ok: true };
+            }
             assert.fail(path);
         },
         names: () => Object.keys(books), load: name => disk(books[name]),
@@ -110,7 +118,8 @@ function harness() {
     const engine = deps.createBackfillRuntime({ io, catchup: createBranchCatchup(io), task, settings, getPrompt: p => p.prompt });
     const scan = (mode = 'both') => engine.scan({ mode, interval: 2 });
     const run = (plan, files = ['A', 'B'], progress) => engine.run(plan, new Set(files), progress);
-    return { deps, settings, meta, copies, reports, books, cache, saves, calls, scan, run, io, taskController };
+    return { deps, settings, meta, copies, reports, books, cache, saves, calls, scan, run, io, taskController,
+        acceptChatSaves: () => (chatSaves = []) };
 }
 
 test('real staged memories and versioned reports use the right transcript and survive a JSON save and rescan', async () => {
@@ -427,4 +436,38 @@ test('backfill abort during legacy storage lookup produces no writes', async () 
     assert.deepEqual(reads, ['/api/worldinfo/list', '/api/settings/get']);
     assert.deepEqual(h.saves, []);
     assert.deepEqual(h.calls, []);
+});
+
+test('a closed branch is bound at the end of the run only while its file is unchanged', async () => {
+    const h = harness();
+    const saved = h.acceptChatSaves();
+    const before = JSON.stringify(h.copies.B);
+    const result = await h.run(await h.scan());
+    assert.deepEqual(result.failed, []);
+    assert.deepEqual(result.unbound, []);
+    assert.deepEqual(saved, ['B']);
+    assert.equal(JSON.stringify(h.copies.B), before);
+    const name = h.meta.B.world_info;
+    assert.ok(name && h.books[name]);
+    assert.equal(name, h.meta.B.STMemoryBooks.branchCatchupAttachedBooks.chat);
+    assert.ok(h.meta.B.STMemoryBooks.highestMemoryProcessed >= 0);
+    assert.ok(!name.startsWith('STMB Branch'));
+
+    // A chat edited after the scan is left for its next open.
+    const g = harness();
+    const none = g.acceptChatSaves();
+    const plan = await g.scan();
+    const originalPost = g.io.post;
+    let edited = false;
+    g.io.post = async (path, body, signal) => {
+        if (path === '/api/chats/get' && body.file_name === 'B' && g.saves.length && !edited) {
+            edited = true;
+            g.meta.B = { ...g.meta.B, note: 'edited elsewhere' };
+            g.copies.B = [...g.copies.B, { mes: 'new', name: 'Guide', send_date: 'later', swipe_id: 0 }];
+        }
+        return originalPost(path, body, signal);
+    };
+    const later = await g.run(plan);
+    assert.ok(later.failed.length || later.unbound.includes('B'));
+    assert.deepEqual(none, []);
 });

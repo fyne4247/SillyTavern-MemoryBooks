@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import {
-    branchBookMarker, branchBookOwner, branchBookBinding, branchBookName, acceptsBranchBinding,
+    branchBookMarker, branchBookOwner, branchBookBinding, branchBookNameCandidates, resolveBranchBookName, acceptsBranchBinding,
+    applyBranchAttachment,
     sharedMessageCount, inheritBranchBook, getReportCheckpointEnd, isCurrentReport, nextBranchBookName,
 } from './branchCatchup.js';
 import { cloneLorebookForBranch, collectKnownBranchNames } from './branchLorebooks.js';
@@ -83,8 +84,10 @@ function relatedChats(root, all) {
     remaining.delete(root);
     for (const parent of found) {
         for (const other of remaining) {
-            const shared = sharedMessageCount(parent.messages, other.messages);
-            if (!shared || (!linked(parent, other) && (shared < 2 || parent.messages[1].send_date == null))) continue;
+            const isLinked = linked(parent, other);
+            // A linked branch may be an import whose copied history has no dates.
+            const shared = sharedMessageCount(parent.messages, other.messages, { blankDates: isLinked });
+            if (!shared || (!isLinked && (shared < 2 || parent.messages[1].send_date == null))) continue;
             found.push(other);
             remaining.delete(other);
         }
@@ -233,9 +236,12 @@ export function createBranchBackfill(io) {
     async function prepareBook(chat, family, rows, manual) {
         const { ref, file, meta, messages } = chat;
         const bound = currentBook(chat, manual);
-        const base = await branchBookName(ref, file);
-        const generated = nextBranchBookName(base, bound);
         const names = io.names();
+        const base = await resolveBranchBookName(ref, file, {
+            template: io.template?.(), names, load: name => readBook(name, true),
+        });
+        if (!base) throw failure('book');
+        const generated = nextBranchBookName(base, bound);
         const attached = meta.STMemoryBooks?.branchCatchupAttachedBooks?.[manual ? 'manual' : 'chat'];
         if ((!bound && attached) || (bound && !names.includes(bound))) throw failure('book');
 
@@ -269,12 +275,13 @@ export function createBranchBackfill(io) {
             // The owner may already have attached its independent book before
             // an interrupted child's first save. Prove that exact relationship.
             const next = currentBook(parent, manual);
-            if (!next || next !== nextBranchBookName(await branchBookName(ref, parent.file), bound)) throw failure('book');
+            const candidates = await branchBookNameCandidates(ref, parent.file, io.template?.());
+            if (!next || !candidates.some(base => next === nextBranchBookName(base, bound))) throw failure('book');
             const proof = (await readBook(next, true))[branchBookMarker];
             if (proof?.owner !== branchBookOwner(ref, parent.file) || proof.manual !== manual ||
                 proof.inherited !== bound || await prefix(parent.messages, proof.end) !== proof.hash) throw failure('book');
         }
-        const sharedEnd = parent ? sharedMessageCount(messages, parent.messages) - 1 : -1;
+        const sharedEnd = parent ? sharedMessageCount(messages, parent.messages, { blankDates: linked(chat, parent) }) - 1 : -1;
         const state = data[branchBookMarker];
         if (state && (!parent || state.owner !== branchBookOwner(ref, owner) || state.manual !== manual ||
             await prefix(parent.messages, state.end) !== state.hash)) throw failure('changed');
@@ -421,6 +428,36 @@ export function createBranchBackfill(io) {
         });
     }
 
+    /**
+     * Bind a closed chat to the book this run wrote for it. Only when the chat on
+     * disk is unchanged since the scan, the book's ownership and transcript checks
+     * pass, and the file is still identical just before the save. The save keeps
+     * every record and only changes chat metadata. Otherwise binding waits until
+     * the chat is opened. Returns whether the chat is bound.
+     */
+    async function bindClosedChat(plan, chat) {
+        const { manual } = plan;
+        const { ref, file, name } = chat;
+        return io.lane(name, async () => {
+            const records = await io.readChat(ref, file);
+            if (!Array.isArray(records) || !records[0]?.chat_metadata) return false;
+            const fresh = { meta: records[0].chat_metadata, messages: records.slice(1) };
+            if (!sameChat(chat, fresh, manual)) return false;
+            const book = await readBook(name, true);
+            const state = book[branchBookMarker];
+            if (!state || state.owner !== branchBookOwner(ref, file) || state.manual !== manual ||
+                await prefix(fresh.messages, state.end) !== state.hash) return false;
+            const bound = currentBook(fresh, manual);
+            if (!acceptsBranchBinding(fresh.meta, bound, name, manual, state.inherited)) return false;
+            const meta = structuredClone(fresh.meta);
+            if (!applyBranchAttachment(meta, { bound, file, name, manual, book, generated: bound !== name })) return true;
+            const latest = await io.readChat(ref, file);
+            if (JSON.stringify(latest) !== JSON.stringify(records)) return false;
+            await io.saveChat(ref, file, [{ ...records[0], chat_metadata: meta }, ...records.slice(1)]);
+            return true;
+        });
+    }
+
     // control.paused() stops between jobs; control.onJobs gets the ordered job list before the first one.
     async function run(plan, selected, progress = () => {}, control = {}) {
         const included = plan.branches.filter(chat => !chat.blocked && selected.has(chat.file));
@@ -490,6 +527,18 @@ export function createBranchBackfill(io) {
                 if (branchBookBinding(io.meta(), plan.manual) !== plan.root.name) result.deferred = true;
             } catch {
                 result.deferred = true;
+            }
+        }
+        // Chats that bind when opened instead.
+        result.unbound = [];
+        if (io.readChat && io.saveChat && !result.stopped) {
+            for (const chat of included) {
+                if (!chat.written || chat === plan.root) continue;
+                try {
+                    if (!await bindClosedChat(plan, chat)) result.unbound.push(chat.file);
+                } catch {
+                    result.unbound.push(chat.file);
+                }
             }
         }
         return result;

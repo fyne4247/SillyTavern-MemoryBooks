@@ -577,6 +577,8 @@ let hasBeenInitialized = false;
 const manualCatchup = () => !!initializeSettings().moduleSettings.manualModeEnabled;
 const branchIO = {
   ref: getCurrentStmbChatRef,
+  // Branch books follow the same name template as auto-created books.
+  template: () => initializeSettings().moduleSettings.lorebookNameTemplate,
   messages: () => chat,
   meta: () => chat_metadata,
   manual: manualCatchup,

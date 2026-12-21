@@ -110,7 +110,7 @@ export async function showBackfillPopup(engine, task, options) {
     add(mode, 'option', tr('STMemoryBooks_SidePrompts', 'Side Prompts')).value = 'sideprompts';
     mode.value = options.mode;
     const update = button(controls, tr('STMemoryBooks_Backfill_Update', 'Update preview'), scan);
-    const warning = add(preview, 'p', tr('STMemoryBooks_Backfill_Confirm', 'Selected chats may make paid AI requests, including extra requests for compaction. Each result saves without a separate preview. New books attach when you open the chat.'));
+    const warning = add(preview, 'p', tr('STMemoryBooks_Backfill_Confirm', 'Selected chats may make paid AI requests, including extra requests for compaction. Each result saves without a separate preview. Each chat is bound to its new book at the end of the run unless it changed in the meantime.'));
     const rows = add(preview, 'div', '', 'stmb-backfill-rows');
     const details = add(root, 'div');
     const footer = add(root, 'div', '', 'stmb-backfill stmb-backfill-footer');
@@ -326,6 +326,9 @@ export async function showBackfillPopup(engine, task, options) {
         options.onRecord?.();
         if (record) add(details, 'p', tr('STMemoryBooks_Backfill_ResumeLater', 'Listed in the Memory Books jobs as paused. Resume it there; saved entries are kept.'));
         else if (result.deferred) add(details, 'p', tr('STMemoryBooks_Backfill_Resume', 'Reopen the chat and run again to fill remaining gaps. Saved entries are kept.'));
+        if (result.unbound?.length) {
+            add(details, 'p', tr('STMemoryBooks_Backfill_Unbound', 'Open these chats to bind their new books: {{chats}}', { chats: result.unbound.join(', ') }));
+        }
     }
 
     const dismissed = popup.show();

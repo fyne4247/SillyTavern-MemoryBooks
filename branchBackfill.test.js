@@ -528,3 +528,20 @@ test('a paused run stops between jobs, lists its jobs first, and a rescan finish
     assert.equal(result.completed + rest.completed, result.total);
     assert.equal((await f.run(await f.scan('both'))).total, 0);
 });
+
+test('a linked import whose copied history has no dates joins the family; an unlinked one does not', async () => {
+    const f = fixture();
+    const undated = label => fork(f.chats.A, 5, 8, label).map((m, i) => (i < 5 ? { ...m, send_date: '' } : m));
+    f.chats.E = undated('E');
+    f.meta.E = { STMemoryBooks: {}, main_chat: 'A' };
+    const plan = await f.scan();
+    assert.ok(plan.branches.some(b => b.file === 'E'));
+    const g = fixture();
+    g.chats.F = fork(g.chats.A, 5, 8, 'F').map((m, i) => (i < 5 ? { ...m, send_date: '' } : m));
+    g.meta.F = { STMemoryBooks: {} };
+    assert.ok(!(await g.scan()).branches.some(b => b.file === 'F'));
+    const result = await f.run(plan, ['E']);
+    assert.deepEqual(result.failed, []);
+    const book = await f.open('E');
+    assert.equal(Object.values(book.entries).map(e => e.content).join(' '), f.chats.E.map(m => m.mes).join(' '));
+});

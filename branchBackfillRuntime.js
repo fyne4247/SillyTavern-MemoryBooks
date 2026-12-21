@@ -180,6 +180,9 @@ export function createBackfillRuntime({ io, catchup, task, settings, getPrompt }
         ...io, post, read: (ref, file) => catchup.read(ref, file, task.signal),
         attach: catchup.attach, check, configure, generate, stage,
         cached: name => worldInfoCache.get(name),
+        readChat: (ref, file) => post('/api/chats/get', { avatar_url: ref.avatarUrl, ch_name: ref.characterName, file_name: file }),
+        // No force: SillyTavern refuses the save if the file's integrity slug changed.
+        saveChat: (ref, file, chat) => post('/api/chats/save', { avatar_url: ref.avatarUrl, ch_name: ref.characterName, file_name: file, chat }),
         async list(ref) {
             const rows = await post('/api/characters/chats', { avatar_url: ref.avatarUrl, metadata: true });
             if (!Array.isArray(rows)) reject('unavailable');
