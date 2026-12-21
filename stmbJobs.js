@@ -329,6 +329,7 @@ function ensureStore(chatKey) {
             queue: [],
             runningJobs: [],
             recentHistory: [],
+            laneEvents: new Map(),
             heldLanes: new Map(),
             pauses: new Map(),
             runnerActive: false,
@@ -475,6 +476,7 @@ function cancelHeldJobs(store, jobs) {
         job.state = 'canceled';
         delete job.heldBy;
         job.finishedAt = Date.now();
+        recordLaneEvent(store, job, 'canceled');
         store.recentHistory.unshift(job);
     }
     return jobs.length;
@@ -778,6 +780,7 @@ function fenceTransferredJobs(ids) {
         let changed = 0;
         for (const job of getRunningJobs(store)) {
             if (!ids.has(job.id)) continue;
+            recordLaneEvent(store, job, 'transferred');
             job.transferredAway = true;
             job.cancelled = true;
             try {
@@ -790,12 +793,20 @@ function fenceTransferredJobs(ids) {
             }
             changed++;
         }
-        const keep = store.queue.filter(job => !ids.has(job.id));
+        const keep = store.queue.filter(job => {
+            if (!ids.has(job.id)) return true;
+            recordLaneEvent(store, job, 'transferred');
+            return false;
+        });
         changed += store.queue.length - keep.length;
         store.queue = keep;
         for (const [lane, segments] of [...getHeldLanes(store).entries()]) {
             for (const segment of segments) {
-                const left = segment.jobs.filter(job => !ids.has(job.id));
+                const left = segment.jobs.filter(job => {
+                    if (!ids.has(job.id)) return true;
+                    recordLaneEvent(store, job, 'transferred');
+                    return false;
+                });
                 changed += segment.jobs.length - left.length;
                 segment.jobs = left;
             }
@@ -884,6 +895,7 @@ function finishJob(store, job, state, patch = {}) {
     job.updatedAt = job.finishedAt;
     Object.assign(job, patch);
     store.runningJobs = getRunningJobs(store).filter(item => item.id !== job.id);
+    recordLaneEvent(store, job, state);
     store.recentHistory.unshift(job);
     trimRecentHistory(store);
     if (state !== 'canceled' && !queueAutoRetry(store, job)) {
@@ -1322,10 +1334,37 @@ export function isStmbQueueRestoring() {
     return queueOwner || !owner || owner.at === firstOtherHeartbeat || Date.now() - Number(owner.at || 0) > QUEUE_OWNER_HEARTBEAT_MS * 2;
 }
 
+// A lane's latest event is independent of its display history and the wall clock. A transfer can
+// empty a lane without a history row, and completion and the start of an interval wait can share
+// the same millisecond. Each tab records only its own events; a restored run finishes in its new tab.
+let laneEventSequence = 0;
+
+function recordLaneEvent(store, job, outcome) {
+    const lane = getSidePromptLaneKey(job);
+    if (!lane) return;
+    store.laneEvents.set(lane, { jobId: job.id, outcome, sequence: ++laneEventSequence });
+}
+
+/** Captures an interval wait and returns a check for a subsequent successful lane event. */
 export function didStmbLaneComplete(chatKey, lorebookName, unifiedTitle) {
+    const key = String(chatKey || '');
     const lane = getSidePromptLaneKey({ type: 'sidePrompt', payload: { lorebookName, unifiedTitle } });
-    const last = jobStores.get(chatKey)?.recentHistory.find(job => getSidePromptLaneKey(job) === lane);
-    return last?.state === 'completed';
+    const latest = () => jobStores.get(key)?.laneEvents.get(lane);
+    const since = latest()?.sequence || 0;
+    return () => {
+        const last = latest();
+        return ['completed', 'skipped'].includes(last?.outcome) && last.sequence > since;
+    };
+}
+
+// Counts the times a chat's runs were canceled together (Stop, or auto-rollback of that chat).
+let allJobsCancelCount = 0;
+const chatJobsCancelCounts = new Map();
+
+/** Changes whenever all runs, or all runs of this chat, are canceled. */
+export function getStmbJobCancelCount(chatKey = null) {
+    const key = String(chatKey || getStmbChatKey()).trim();
+    return allJobsCancelCount + (chatJobsCancelCounts.get(key) || 0);
 }
 
 export function hasActiveStmbJobs(chatKey = null) {
@@ -1367,6 +1406,7 @@ function cancelQueuedAfterMemoryJobs(store, memoryJob) {
         child.cancelled = true;
         child.state = 'canceled';
         child.finishedAt = Date.now();
+        recordLaneEvent(store, child, 'canceled');
         store.recentHistory.unshift(child);
     }
     captureCanceledAfterMemoryJobsForRetry(memoryJob, canceledChildren);
@@ -1383,6 +1423,7 @@ export function cancelActiveStmbJob(chatKey = null, jobId = null) {
     const job = id ? runningJobs.find(item => item.id === id) : runningJobs[0];
     if (!job) return false;
     job.cancelled = true;
+    recordLaneEvent(store, job, 'canceled');
     try {
         job.abortController.abort('stmb-job-cancel');
     } catch {}
@@ -1398,12 +1439,14 @@ export function cancelActiveStmbJob(chatKey = null, jobId = null) {
 }
 
 export function cancelAllStmbJobs(reason = 'stmb-stop') {
+    allJobsCancelCount++;
     let count = 0;
     for (const store of jobStores.values()) {
         const runningJobs = getRunningJobs(store);
         for (const job of runningJobs) {
             count++;
             job.cancelled = true;
+            recordLaneEvent(store, job, 'canceled');
             try {
                 job.abortController.abort(reason);
             } catch {}
@@ -1413,6 +1456,7 @@ export function cancelAllStmbJobs(reason = 'stmb-stop') {
             job.cancelled = true;
             job.state = 'canceled';
             job.finishedAt = Date.now();
+            recordLaneEvent(store, job, 'canceled');
             store.recentHistory.unshift(job);
         }
         for (const memoryJob of runningJobs.filter(job => String(job.type || '') === 'memory')) {
@@ -1431,6 +1475,7 @@ export function cancelAllStmbJobs(reason = 'stmb-stop') {
 
 export function cancelStmbJobsForChat(chatKey = null, reason = 'stmb-chat-rollback') {
     const key = String(chatKey || getStmbChatKey()).trim();
+    chatJobsCancelCounts.set(key, (chatJobsCancelCounts.get(key) || 0) + 1);
     const store = jobStores.get(key);
     if (!store) return 0;
     const runningJobs = getRunningJobs(store);
@@ -1438,6 +1483,7 @@ export function cancelStmbJobsForChat(chatKey = null, reason = 'stmb-chat-rollba
     for (const job of runningJobs) {
         count++;
         job.cancelled = true;
+        recordLaneEvent(store, job, 'canceled');
         try {
             job.abortController.abort(reason);
         } catch {}
@@ -1452,6 +1498,7 @@ export function cancelStmbJobsForChat(chatKey = null, reason = 'stmb-chat-rollba
         job.cancelled = true;
         job.state = 'canceled';
         job.finishedAt = Date.now();
+        recordLaneEvent(store, job, 'canceled');
         store.recentHistory.unshift(job);
     }
     for (const memoryJob of runningJobs.filter(job => String(job.type || '') === 'memory')) {
@@ -1910,6 +1957,7 @@ function cancelWaitingJobsInGroup(store, groupKey) {
         delete job.heldBy;
         job.finishedAt = Date.now();
         job.updatedAt = job.finishedAt;
+        recordLaneEvent(store, job, 'canceled');
         store.recentHistory.unshift(job);
     }
     if (canceled.length > 0) trimRecentHistory(store);
@@ -2070,6 +2118,7 @@ function handlePanelClick(event) {
             record.store.queue = record.store.queue.filter(job => job.id !== record.job.id);
             record.job.state = 'canceled';
             record.job.finishedAt = Date.now();
+            recordLaneEvent(record.store, record.job, 'canceled');
             record.store.recentHistory.unshift(record.job);
             trimRecentHistory(record.store);
             touchStore(record.store);

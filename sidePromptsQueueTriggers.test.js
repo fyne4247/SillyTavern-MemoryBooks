@@ -17,8 +17,11 @@ function sidePromptsHarness({ chatLength = 40, interval = 10 } = {}) {
     const state = {
         chatKey: 'A',
         activeLanes: new Set(),
+        cancelledLanes: new Set(),
         lastRunAt: null,
+        lastRunAtByKey: {},
         lastMsgId: -1,
+        lastMsgIdByKey: {},
         queued: [],
         listeners: new Set(),
         timers: [],
@@ -27,6 +30,7 @@ function sidePromptsHarness({ chatLength = 40, interval = 10 } = {}) {
     };
     const tpl = { key: 'assess', name: 'Assess', triggers: { onInterval: { visibleMessages: interval } } };
     const runItem = { tpl, runtimeMacros: {}, name: 'Assess', catchupTrigger: 'onInterval' };
+    state.runItems = [runItem];
     const source = readFileSync(new URL('./sidePrompts.js', import.meta.url), 'utf8')
         .replace(/^import[\s\S]*?;\r?\n/gm, '').replace(/^export /gm, '');
     const deps = {
@@ -48,7 +52,8 @@ function sidePromptsHarness({ chatLength = 40, interval = 10 } = {}) {
         throwIfStmbStopped() { if (state.stopped) throw new Error('stop'); },
         getStmbStopEpoch: () => Number(!!state.stopped),
         isStmbQueueRestoring: () => !!state.restoring,
-        didStmbLaneComplete: () => !state.cancelled,
+        didStmbLaneComplete: (_chatKey, _book, title) => () => !state.cancelled && !state.cancelledLanes.has(title),
+        getStmbJobCancelCount: () => state.cancelCount || 0,
         isStmbStopError: err => err.message === 'stop',
         areStmbJobsEnabled: () => true,
         getCurrentStmbChatRef: () => ({ chatId: state.chatKey }),
@@ -56,19 +61,24 @@ function sidePromptsHarness({ chatLength = 40, interval = 10 } = {}) {
         hasActiveStmbSidePromptLane: (chatKey, lorebookName, title) => state.activeLanes.has(`${chatKey}|${lorebookName}|${title}`),
         subscribeToStmbJobs: listener => { state.listeners.add(listener); return () => state.listeners.delete(listener); },
         enqueueStmbJob: job => { state.queued.push(job); return job; },
-        resolveSidePromptHistory: () => ({
-            latest: state.lastRunAt ? { [`STMB_sp_${tpl.key}_lastRunAt`]: new Date(state.lastRunAt).toISOString() } : null,
-        }),
+        resolveSidePromptHistory: (_data, tpl) => {
+            const lastRunAt = state.lastRunAtByKey[tpl.key] ?? state.lastRunAt;
+            return { latest: lastRunAt ? { [`STMB_sp_${tpl.key}_lastRunAt`]: new Date(lastRunAt).toISOString() } : null };
+        },
     };
     const api = vm.runInNewContext(`(function () { ${source}
         resolveCatchupRunItems = async () => [runItem];
-        resolveAutomaticRunItems = async () => [runItem];
+        resolveAutomaticRunItems = async () => { state.onResolveItems?.(); return state.runItems; };
         ensureSidePromptJobExecutorRegistered = () => {};
         resolveSidePromptConnection = () => ({ api: 'openai' });
-        resolveSidePromptLorebook = async () => ({ name: 'Book', data: { entries: {} } });
+        resolveSidePromptLorebook = async () => {
+            const name = state.bookByChat ? state.bookByChat[state.chatKey] : 'Book';
+            await state.onLookup?.();
+            return { name, data: { entries: {} } };
+        };
         getUnifiedSidePromptTitle = tpl => tpl.name;
-        getSidePromptHistory = () => ({});
-        getSidePromptLastMessageId = () => state.lastMsgId;
+        getSidePromptHistory = tpl => tpl;
+        getSidePromptLastMessageId = tpl => state.lastMsgIdByKey[tpl.key] ?? state.lastMsgId;
         countVisibleMessagesSince = (from, to) => to - from;
         compileRange = async (start, end) => {
             await null;
@@ -79,8 +89,10 @@ function sidePromptsHarness({ chatLength = 40, interval = 10 } = {}) {
             state.onPrepare?.();
             return { finalPrompt: 'p', conn: {}, unifiedTitle: 'Assess', promptParts: { prevSummaries: state.prevSummaries } };
         };
-        buildSidePromptJob = ({ compiledScene, chatRef = null, chatKey = null }) => ({
+        buildSidePromptJob = ({ tpl, lore, compiledScene, chatRef = null, chatKey = null }) => ({
             type: 'sidePrompt',
+            title: tpl.name,
+            lorebookName: lore.name,
             chatKey: chatKey || getStmbChatKey(chatRef || getCurrentStmbChatRef()),
             range: compiledScene.metadata,
             readFromChat: compiledScene.readFromChat,
@@ -189,6 +201,107 @@ test('canceling the last run drops the interval wait', async () => {
     assert.equal(state.listeners.size + state.timers.length, 0);
 });
 
+test('a pending interval re-check is dropped when the runs of its chat are canceled before it runs', async () => {
+    const { api, state, notify, runTimers } = sidePromptsHarness({ chatLength: 30, interval: 10 });
+    state.activeLanes.add('A|Book|Assess');
+    await api.evaluateTrackers();
+    state.activeLanes.clear();
+    notify();
+    assert.equal(state.timers.length, 1);
+    // An auto-rollback of this chat cancels its runs before the check runs; the stop epoch is unchanged.
+    state.cancelCount = 1;
+    await runTimers();
+    assert.equal(state.queued.length, 0);
+});
+
+test('an interval wait drops its re-check when the runs of its chat were canceled while it waited', async () => {
+    const { api, state, notify } = sidePromptsHarness({ chatLength: 30, interval: 10 });
+    state.activeLanes.add('A|Book|Assess');
+    await api.evaluateTrackers();
+    state.cancelCount = 1;
+    state.activeLanes.clear();
+    notify();
+    assert.equal(state.listeners.size + state.timers.length, 0);
+    assert.equal(state.queued.length, 0);
+});
+
+test('an interval run built while the runs of its chat are canceled is not queued', async () => {
+    const { api, state } = sidePromptsHarness({ chatLength: 30, interval: 10 });
+    state.onPrepare = () => { state.cancelCount = 1; };
+    await api.evaluateTrackers();
+    assert.equal(state.queued.length, 0);
+});
+
+for (const during of ['onResolveItems', 'onLookup', 'onCompile', 'onPrepare']) {
+    test(`an interval abandons the original chat after a switch during ${during}`, async () => {
+        const { api, state } = sidePromptsHarness({ chatLength: 30 });
+        state.bookByChat = { A: 'Book-A', B: 'Book-B' };
+        state[during] = () => {
+            state.chatKey = 'B';
+            state[during] = null;
+        };
+        await api.evaluateTrackers();
+        assert.deepEqual(state.queued, []);
+        // The next message in B gets a fresh evaluation and uses B's own queue and book.
+        await api.evaluateTrackers();
+        assert.deepEqual(state.queued.map(job => [job.chatKey, job.readFromChat, job.lorebookName]),
+            [['B', 'B', 'Book-B']]);
+    });
+}
+
+test('a successful lane retries through restoration and debounce without reviving a canceled lane', async () => {
+    const { api, state, notify, runTimers } = sidePromptsHarness({ chatLength: 30 });
+    state.runItems.push({ tpl: { ...state.runItems[0].tpl, key: 'plot', name: 'Plot' }, name: 'Plot' });
+    state.activeLanes.add('A|Book|Assess');
+    state.activeLanes.add('A|Book|Plot');
+    await api.evaluateTrackers();
+    assert.equal(state.queued.length, 0);
+
+    state.cancelledLanes.add('Assess');
+    state.activeLanes.delete('A|Book|Assess');
+    notify();
+    assert.equal(state.timers.length, 0);
+    state.activeLanes.delete('A|Book|Plot');
+    state.lastMsgIdByKey.plot = 9;
+    state.lastRunAtByKey.plot = Date.now() - 1000;
+    notify();
+    assert.equal(state.timers.length, 1);
+
+    state.restoring = true;
+    await runTimers();
+    assert.equal(state.queued.length, 0);
+    assert.equal(state.timers.length, 1);
+    state.restoring = false;
+    await runTimers();
+    assert.equal(state.queued.length, 0);
+    assert.equal(state.timers.length, 1);
+    state.lastRunAtByKey.plot = Date.now() - 11000;
+    await runTimers();
+    assert.deepEqual(state.queued.map(job => [job.title, job.range.sceneStart]), [['Plot', 10]]);
+    assert.equal(state.timers.length, 0);
+
+    // A genuine new message still checks every tracker, including the canceled one.
+    state.lastMsgIdByKey.plot = 29;
+    await api.evaluateTrackers();
+    assert.deepEqual(state.queued.map(job => [job.title, job.range.sceneStart]), [['Plot', 10], ['Assess', 0]]);
+});
+
+test('a later unsuccessful lane event invalidates its pending completion retry without dropping another lane', async () => {
+    const { api, state, notify, runTimers } = sidePromptsHarness({ chatLength: 30 });
+    state.runItems.push({ tpl: { ...state.runItems[0].tpl, key: 'plot', name: 'Plot' }, name: 'Plot' });
+    state.activeLanes.add('A|Book|Assess');
+    state.activeLanes.add('A|Book|Plot');
+    await api.evaluateTrackers();
+    state.activeLanes.delete('A|Book|Assess');
+    notify();
+    state.activeLanes.delete('A|Book|Plot');
+    notify();
+    assert.equal(state.timers.length, 1);
+    state.cancelledLanes.add('Assess');
+    await runTimers();
+    assert.deepEqual(state.queued.map(job => job.title), ['Plot']);
+});
+
 test('an interval waits for queue restoration before checking the tracker', async () => {
     const { api, state, runTimers } = sidePromptsHarness();
     state.restoring = true;
@@ -197,6 +310,37 @@ test('an interval waits for queue restoration before checking the tracker', asyn
     state.restoring = false;
     await runTimers();
     assert.equal(state.queued.length, 1);
+});
+
+test('a fresh message after rollback replaces the stale restoration timer', async () => {
+    const { api, state, runTimers } = sidePromptsHarness();
+    state.restoring = true;
+    await api.evaluateTrackers();
+    const stale = state.timers[0];
+    state.cancelCount = 1;
+    await api.evaluateTrackers();
+    assert.equal(state.timers.length, 1);
+    assert.notEqual(state.timers[0], stale);
+    state.restoring = false;
+    // Even if a cleared timer was already dispatched, it cannot consume the fresh check.
+    stale.fn();
+    await runTimers();
+    assert.deepEqual(state.queued.map(job => job.chatKey), ['A']);
+});
+
+test('a fresh message in a new chat replaces a restoration timer from the old chat', async () => {
+    const { api, state, runTimers } = sidePromptsHarness();
+    state.restoring = true;
+    state.bookByChat = { A: 'Book-A', B: 'Book-B' };
+    await api.evaluateTrackers();
+    const stale = state.timers[0];
+    state.chatKey = 'B';
+    await api.evaluateTrackers();
+    assert.equal(state.timers.length, 1);
+    assert.notEqual(state.timers[0], stale);
+    state.restoring = false;
+    await runTimers();
+    assert.deepEqual(state.queued.map(job => [job.chatKey, job.lorebookName]), [['B', 'Book-B']]);
 });
 
 test('full memory ranges include hidden content without issuing chat commands', async () => {
