@@ -60,6 +60,7 @@ function harness() {
             }
             if (path === '/api/chats/get') return disk([{ chat_metadata: meta[file_name] }, ...copies[file_name]]);
             if (path === '/api/worldinfo/list') return Object.keys(books).map(file_id => ({ file_id }));
+            if (path === '/api/settings/get') return { world_names: Object.keys(books) };
             if (path === '/api/worldinfo/get') return disk(books[name] || { entries: {} });
             if (path === '/api/chats/save' && chatSaves) {
                 chatSaves.push(file_name);
@@ -367,73 +368,89 @@ function storageListing(h, listing, settings) {
 
 const httpError = status => Object.assign(new Error(`HTTP ${status}`), { httpStatus: status });
 
-for (const status of [404, 405]) {
-    test(`legacy storage listing HTTP ${status} permits creating absent branch books`, async () => {
-        const h = harness();
-        const reads = storageListing(h, () => { throw httpError(status); },
-            () => ({ world_names: Object.keys(h.books) }));
-        const plan = await h.scan('memories');
-        assert.deepEqual(plan.branches.map(b => b.blocked), [undefined, undefined]);
-        assert.deepEqual((await h.run(plan)).failed, []);
-        assert.equal(Object.keys(h.books).length, 2);
-        assert.ok(reads.length >= 4);
-        assert.ok(reads.every((path, i) => path === (i % 2 === 0 ? '/api/worldinfo/list' : '/api/settings/get')));
-    });
+test('the settings name list alone permits creating absent branch books', async () => {
+    const h = harness();
+    const reads = storageListing(h, () => assert.fail('Unexpected full list'), () => ({ world_names: Object.keys(h.books) }));
+    const plan = await h.scan('memories');
+    assert.deepEqual(plan.branches.map(b => b.blocked), [undefined, undefined]);
+    assert.deepEqual((await h.run(plan)).failed, []);
+    assert.equal(Object.keys(h.books).length, 2);
+    assert.ok(reads.length >= 2);
+    assert.ok(reads.every(path => path === '/api/settings/get'));
+});
 
-    for (const differentCase of [false, true]) {
-        test(`legacy HTTP ${status} detects an occupied destination ${differentCase ? 'in a different case' : 'by exact name'}`, async () => {
+for (const status of [404, 500]) {
+    test(`settings HTTP ${status} falls back to the full lorebook list`, async () => {
+        const h = harness();
+        const reads = storageListing(h, () => Object.keys(h.books).map(file_id => ({ file_id })), () => { throw httpError(status); });
+        const plan = await h.scan('memories');
+        assert.deepEqual((await h.run(plan)).failed, []);
+        assert.ok(reads.every((path, i) => path === (i % 2 === 0 ? '/api/settings/get' : '/api/worldinfo/list')));
+    });
+}
+
+for (const differentCase of [false, true]) {
+    test(`the settings name list detects an occupied destination ${differentCase ? 'in a different case' : 'by exact name'}`, async () => {
+        const h = harness();
+        const generated = await branchBookName(h.io.ref(), 'A');
+        storageListing(h, () => assert.fail('Unexpected full list'), () => ({
+            world_names: [differentCase ? generated.toUpperCase() : generated],
+        }));
+        const plan = await h.scan('memories');
+        const result = await h.run(plan, ['A']);
+        assert.deepEqual(result.failed, [{ file: 'A', reason: 'changed' }]);
+        assert.deepEqual(h.saves, []);
+        assert.deepEqual(h.calls, []);
+    });
+}
+
+test('the settings name list confirms a genuinely existing empty bound book by normalized name', async () => {
+    const h = harness();
+    h.meta.A.world_info = 'My Book';
+    h.books['My Book'] = { entries: {} };
+    storageListing(h, () => assert.fail('Unexpected full list'), () => ({ world_names: ['MY BOOK'] }));
+    const plan = await h.scan('memories');
+    assert.equal(plan.root.name, 'My Book');
+    assert.equal(plan.root.blocked, undefined);
+});
+
+const badSettings = [() => ({}), () => ({ world_names: [null] }), () => { throw httpError(500); }];
+for (const scenario of [
+    { name: 'malformed full list', list: () => ({}) },
+    { name: 'invalid filename in the full list', list: () => [{ file_id: null }] },
+    { name: 'HTTP 500 from the full list', list: () => { throw httpError(500); } },
+]) {
+    for (const [index, settings] of badSettings.entries()) {
+        test(`storage lookup fails closed after unusable settings (${index}) and a ${scenario.name}`, async () => {
             const h = harness();
-            const generated = await branchBookName(h.io.ref(), 'A');
-            storageListing(h, () => { throw httpError(status); }, () => ({
-                world_names: [differentCase ? generated.toUpperCase() : generated],
-            }));
+            const reads = storageListing(h, scenario.list, settings);
             const plan = await h.scan('memories');
-            const result = await h.run(plan, ['A']);
-            assert.deepEqual(result.failed, [{ file: 'A', reason: 'changed' }]);
+            const result = await h.run(plan);
+            assert.deepEqual(result.failed.map(item => item.reason), ['unavailable', 'unavailable']);
+            assert.ok(reads.includes('/api/worldinfo/list'));
             assert.deepEqual(h.saves, []);
             assert.deepEqual(h.calls, []);
         });
     }
 }
 
-test('legacy settings confirms a genuinely existing empty bound book by normalized name', async () => {
+test('storage lookup fails closed after a request timeout', async () => {
     const h = harness();
-    h.meta.A.world_info = 'My Book';
-    h.books['My Book'] = { entries: {} };
-    storageListing(h, () => { throw httpError(404); }, () => ({ world_names: ['MY BOOK'] }));
-    const plan = await h.scan('memories');
-    assert.equal(plan.root.name, 'My Book');
-    assert.equal(plan.root.blocked, undefined);
+    const reads = storageListing(h, () => assert.fail('Unexpected full list'), () => { throw new Error('Request timed out'); });
+    const result = await h.run(await h.scan('memories'));
+    assert.deepEqual(result.failed.map(item => item.reason), ['unavailable', 'unavailable']);
+    assert.ok(reads.every(path => path === '/api/settings/get'));
+    assert.deepEqual(h.saves, []);
 });
 
-for (const scenario of [
-    { name: 'malformed modern listing', list: () => ({}), fallback: false },
-    { name: 'invalid modern filename', list: () => [{ file_id: null }], fallback: false },
-    { name: 'HTTP 500', list: () => { throw httpError(500); }, fallback: false },
-    { name: 'request timeout', list: () => { throw new Error('Request timed out'); }, fallback: false },
-    { name: 'malformed legacy settings', list: () => { throw httpError(404); }, settings: () => ({}), fallback: true },
-    { name: 'invalid legacy filename', list: () => { throw httpError(405); }, settings: () => ({ world_names: [null] }), fallback: true },
-]) {
-    test(`storage lookup fails closed after ${scenario.name}`, async () => {
-        const h = harness();
-        const reads = storageListing(h, scenario.list, scenario.settings ?? (() => assert.fail('Unexpected fallback')));
-        const plan = await h.scan('memories');
-        const result = await h.run(plan);
-        assert.deepEqual(result.failed.map(item => item.reason), ['unavailable', 'unavailable']);
-        assert.equal(reads.includes('/api/settings/get'), scenario.fallback);
-        assert.deepEqual(h.saves, []);
-        assert.deepEqual(h.calls, []);
-    });
-}
-
-test('backfill abort during legacy storage lookup produces no writes', async () => {
+test('backfill abort during the storage lookup produces no writes', async () => {
     const h = harness();
-    const reads = storageListing(h, () => { throw httpError(404); }, () => {
+    const reads = storageListing(h, () => assert.fail('Unexpected full list'), () => {
         h.taskController.abort();
         return { world_names: [] };
     });
     assert.equal((await h.run(await h.scan('memories'))).stopped, true);
-    assert.deepEqual(reads, ['/api/worldinfo/list', '/api/settings/get']);
+    assert.deepEqual(reads, ['/api/settings/get']);
     assert.deepEqual(h.saves, []);
     assert.deepEqual(h.calls, []);
 });
