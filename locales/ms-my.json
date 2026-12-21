@@ -1324,6 +1324,7 @@
   "STMemoryBooks_Backfill_StopHelp": "Hentikan sekarang. Permintaan semasa dibuang; entri yang disimpan dikekalkan dan anda boleh menyambung dari senarai tugas.",
   "STMemoryBooks_Backfill_ResumeLater": "Disenaraikan sebagai dijeda dalam Tugas Buku Memori. Sambung dari situ; entri yang disimpan dikekalkan.",
   "STMemoryBooks_Backfill_NothingLeft": "Tiada lagi yang perlu dilengkapkan.",
+  "STMemoryBooks_Backfill_ResumeBlocked": "Sesetengah chat dalam pengisian yang dijeda ini tidak dapat disemak di sini. Ia kekal dalam Tugas Buku Memori.",
   "STMemoryBooks_Backfill_Result": "{{completed}} daripada {{total}} disimpan · {{generated}} dijana · {{shared}} digunakan semula",
   "STMemoryBooks_Backfill_Resume": "Buka semula sembang dan jalankan sekali lagi untuk melengkapkan baki yang tertinggal. Entri yang disimpan dikekalkan.",
   "STMemoryBooks_Backfill_Locked": "Buka sembang individu tanpa Mod Pencerita atau Buku Memori yang dikunci.",

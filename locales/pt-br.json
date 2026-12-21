@@ -338,6 +338,7 @@
   "STMemoryBooks_Backfill_StopHelp": "Parar agora. A solicitação em andamento é descartada; as entradas salvas são mantidas e você pode retomar na lista de tarefas.",
   "STMemoryBooks_Backfill_ResumeLater": "Aparece como pausado nas Tarefas dos Livros de Memória. Retome por lá; as entradas salvas são mantidas.",
   "STMemoryBooks_Backfill_NothingLeft": "Não há mais nada para completar.",
+  "STMemoryBooks_Backfill_ResumeBlocked": "Alguns chats deste preenchimento pausado não puderam ser verificados aqui. Ele continua nas Tarefas dos Livros de Memória.",
   "STMemoryBooks_Backfill_Result": "{{completed}} de {{total}} salvos · {{generated}} gerados · {{shared}} reutilizados",
   "STMemoryBooks_Backfill_Resume": "Reabra a conversa e execute novamente para preencher as lacunas restantes. As entradas salvas são mantidas.",
   "STMemoryBooks_Backfill_Locked": "Abra uma conversa individual sem o Modo Narrador e sem um Livro de Memória bloqueado.",

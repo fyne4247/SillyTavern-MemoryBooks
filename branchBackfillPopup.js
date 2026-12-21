@@ -225,8 +225,14 @@ export async function showBackfillPopup(engine, task, options) {
         interval.disabled = mode.value === 'sideprompts';
         status.textContent = update.textContent;
     }
-    interval.addEventListener('input', invalidate);
-    mode.addEventListener('change', invalidate);
+    // New settings start a new backfill instead of continuing the paused one.
+    const restart = () => {
+        if (resume) excluded.clear();
+        resume = null;
+        invalidate();
+    };
+    interval.addEventListener('input', restart);
+    mode.addEventListener('change', restart);
 
     async function scan() {
         if (scanning || running) return;
@@ -266,21 +272,30 @@ export async function showBackfillPopup(engine, task, options) {
         cancel.focus();
         // Counts carry over from the run this one resumes.
         const base = resume?.done || 0;
+        // Chats the paused run listed that the scan verified as complete count as covered.
+        const covered = resume ? coveredFiles(resume) : [];
         const items = [];
         let current = -1;
         let failures = 0;
+        let saved = 0;
+        let last = { completed: 0, total: 0 };
+        // A job is done only when its save completed; a stopped job stays unmarked.
         const settle = result => {
             if (current < 0) return;
             const failed = result.failed.length > failures;
+            const done = result.completed > saved;
             failures = result.failed.length;
-            items[current].className = 'stmb-backfill-job ' + (failed ? 'failed' : 'done');
+            saved = result.completed;
+            items[current].className = 'stmb-backfill-job' + (failed ? ' failed' : done ? ' done' : '');
             items[current].removeAttribute('aria-current');
+            current = -1;
         };
         const settings = { interval: interval.valueAsNumber || options.interval, mode: mode.value };
         let result;
         try {
             result = await engine.run(plan, files, report => {
                 settle(report);
+                last = report;
                 const { completed, total, index, op } = report;
                 progress.max = base + total;
                 progress.value = base + completed;
@@ -312,8 +327,13 @@ export async function showBackfillPopup(engine, task, options) {
                     (detail ? ' · ' + detail : ''), 'stmb-backfill-error');
             }
         } catch (error) {
+            if (current >= 0) {
+                items[current].className = 'stmb-backfill-job';
+                items[current].removeAttribute('aria-current');
+            }
             status.textContent = backfillNotice(error.backfillReason);
-            result = { completed: 0, total: 0, failed: [], stopped: true, reason: error.backfillReason || 'stopped' };
+            // Keep what this run saved before the error.
+            result = { completed: last.completed || 0, total: last.total || 0, failed: [], stopped: true, reason: error.backfillReason || 'stopped' };
         } finally {
             running = false;
             pause.hidden = true;
@@ -321,7 +341,7 @@ export async function showBackfillPopup(engine, task, options) {
             cancel.title = '';
             cancel.focus();
         }
-        const record = recordBackfillRun({ ref: options.ref, ...settings, files: [...files], result, resumed: resume });
+        const record = recordBackfillRun({ ref: options.ref, ...settings, files: [...new Set([...files, ...covered])], result, resumed: resume });
         resume = null;
         options.onRecord?.();
         if (record) add(details, 'p', tr('STMemoryBooks_Backfill_ResumeLater', 'Listed in the Memory Books jobs as paused. Resume it there; saved entries are kept.'));
@@ -331,17 +351,27 @@ export async function showBackfillPopup(engine, task, options) {
         }
     }
 
+    // The listed chats the scan found, could read and has nothing left to do in.
+    function coveredFiles(record) {
+        const files = new Set(record.files);
+        return plan.branches.filter(chat => files.has(chat.file) && !chat.blocked && !workCount(chat)).map(chat => chat.file);
+    }
+
     const dismissed = popup.show();
     await scan();
-    // A scan that failed keeps the paused record for another try.
-    if (resume && plan && !closed) {
+    // A scan that failed keeps the paused record for another try. Only the jobs
+    // list's Resume starts at once; otherwise the preview waits for Start.
+    if (resume && plan && !closed && options.autoStart) {
         if (selected().length) await run();
-        else {
+        else if (coveredFiles(resume).length === new Set(resume.files).size) {
             // Everything the paused run listed is already saved.
             clearPausedBackfill(resume.avatarUrl);
             resume = null;
             options.onRecord?.();
             status.textContent = tr('STMemoryBooks_Backfill_NothingLeft', 'Nothing left to backfill.');
+        } else {
+            // Some listed chats are missing or blocked here. Keep the record for another try.
+            status.textContent = tr('STMemoryBooks_Backfill_ResumeBlocked', 'Some chats of the paused backfill could not be checked here. It stays in the jobs list.');
         }
     }
     await dismissed;

@@ -32,3 +32,17 @@ test('a branch keeps a book it already owns, and falls back to the legacy name w
     assert.equal(await resolve({ [readable]: { entries: {} } }), legacy);
     assert.equal(await resolve({ [readable]: { entries: {} }, [legacy]: { entries: {} } }), null);
 });
+
+test('a book made under an earlier name template is still found by its owner', async () => {
+    const ref = { type: 'character', avatarUrl: 'c.png', characterName: 'Cat' };
+    const file = 'Cat - 2026-12-19@21h47m02s313ms - Branch #3';
+    const older = readableBranchBookName('Old {{char}} {{chat}}', 'Cat', file);
+    const mine = { entries: {}, [branchBookMarker]: { owner: branchBookOwner(ref, file) } };
+    const other = { entries: {}, [branchBookMarker]: { owner: branchBookOwner(ref, 'Cat - other') } };
+    const resolve = (books) => resolveBranchBookName(ref, file, {
+        template: 'New - {{char}} - {{chat}}', names: Object.keys(books), load: async name => books[name],
+    });
+    assert.equal(await resolve({ [older]: mine }), older);
+    // A book with a matching name that another chat owns is not taken.
+    assert.equal(await resolve({ [older]: other }), readableBranchBookName('New - {{char}} - {{chat}}', 'Cat', file));
+});

@@ -615,8 +615,10 @@ async function handleBranchBackfill(args = {}) {
   }
   const settings = initializeSettings();
   // With no settings given, pick up this character's paused backfill (also when the jobs list is hidden).
+  // Only the jobs list's Resume passes a record and starts at once; the command and menu open the preview prefilled.
   const current = getCurrentStmbChatRef();
-  const resume = args.resume || (args.interval == null && args.mode == null && current?.type === "character"
+  const explicit = args.resume && typeof args.resume === "object" ? args.resume : null;
+  const resume = explicit || (args.interval == null && args.mode == null && current?.type === "character"
     ? getPausedBackfill(current.avatarUrl) : null);
   const interval = Number(resume?.interval ?? args.interval ?? settings.moduleSettings.autoSummaryInterval ?? 50);
   const mode = String(resume?.mode ?? args.mode ?? "both").trim().toLowerCase();
@@ -632,7 +634,7 @@ async function handleBranchBackfill(args = {}) {
   const run = async () => {
     const engine = createBackfillRuntime({ io: branchIO, catchup: branchCatchup, task, settings, getPrompt: getEffectivePromptAsync });
     await showBackfillPopup(engine, task, {
-      interval, mode, resume, ref: getCurrentStmbChatRef(), onRecord: refreshStmbJobsUi,
+      interval, mode, resume, autoStart: !!explicit, ref: getCurrentStmbChatRef(), onRecord: refreshStmbJobsUi,
     });
   };
   backfillActive = true;

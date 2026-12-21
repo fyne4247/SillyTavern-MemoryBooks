@@ -1324,6 +1324,7 @@
   "STMemoryBooks_Backfill_StopHelp": "立即停止。目前請求會被捨棄；已儲存的條目會保留，可在任務列表中繼續。",
   "STMemoryBooks_Backfill_ResumeLater": "已在記憶書任務中顯示為已暫停。可在那裡繼續；已儲存的條目會保留。",
   "STMemoryBooks_Backfill_NothingLeft": "沒有需要回填的內容了。",
+  "STMemoryBooks_Backfill_ResumeBlocked": "此已暫停回填中的部分聊天無法在此檢查。它仍保留在記憶書任務中。",
   "STMemoryBooks_Backfill_Result": "已儲存 {{completed}} 項，共 {{total}} 項 · 已產生 {{generated}} 項 · 已重複使用 {{shared}} 項",
   "STMemoryBooks_Backfill_Resume": "重新開啟聊天並再次執行即可補齊剩餘內容。已儲存的條目會保留。",
   "STMemoryBooks_Backfill_Locked": "請開啟未啟用旁白模式且未鎖定記憶書的單人聊天。",

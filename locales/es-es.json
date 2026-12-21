@@ -1329,6 +1329,7 @@
   "STMemoryBooks_Backfill_StopHelp": "Detener ahora. Se descarta la solicitud en curso; se conservan las entradas guardadas y puedes reanudar desde la lista de trabajos.",
   "STMemoryBooks_Backfill_ResumeLater": "Aparece en pausa en los Trabajos de Libros de Memoria. Reanúdalo allí; se conservan las entradas guardadas.",
   "STMemoryBooks_Backfill_NothingLeft": "No queda nada por completar.",
+  "STMemoryBooks_Backfill_ResumeBlocked": "Algunos chats de este proceso en pausa no se pudieron comprobar aquí. Sigue en los Trabajos de Libros de Memoria.",
   "STMemoryBooks_Backfill_Result": "Se guardaron {{completed}} de {{total}} · Generados ({{generated}}) · Reutilizados ({{shared}})",
   "STMemoryBooks_Backfill_Resume": "Vuelve a abrir el chat y repite el proceso para completar lo que falta. Se conservan las entradas guardadas.",
   "STMemoryBooks_Backfill_Locked": "Abre un chat individual sin Modo Narrador ni un Libro de Memoria bloqueado.",

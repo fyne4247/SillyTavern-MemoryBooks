@@ -1324,6 +1324,7 @@
   "STMemoryBooks_Backfill_StopHelp": "今すぐ停止します。実行中のリクエストは破棄されます。保存済みの項目は保持され、ジョブ一覧から再開できます。",
   "STMemoryBooks_Backfill_ResumeLater": "メモリーブックのジョブに一時停止中として表示されます。そこから再開できます。保存済みの項目は保持されます。",
   "STMemoryBooks_Backfill_NothingLeft": "補完する項目は残っていません。",
+  "STMemoryBooks_Backfill_ResumeBlocked": "一時停止中の補完の一部のチャットをここで確認できませんでした。メモリーブックのジョブに残ります。",
   "STMemoryBooks_Backfill_Result": "{{total}}件中{{completed}}件を保存 · 生成{{generated}}件 · 再利用{{shared}}件",
   "STMemoryBooks_Backfill_Resume": "チャットを開き直して再実行すると、残りの部分を補完できます。保存済みの項目は保持されます。",
   "STMemoryBooks_Backfill_Locked": "ナレーターモードがオフで、メモリーブックがロックされていない個別チャットを開いてください。",

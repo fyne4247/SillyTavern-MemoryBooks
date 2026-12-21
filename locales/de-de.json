@@ -1329,6 +1329,7 @@
   "STMemoryBooks_Backfill_StopHelp": "Sofort stoppen. Die laufende Anfrage wird verworfen; gespeicherte Einträge bleiben erhalten und du kannst in der Job-Liste fortsetzen.",
   "STMemoryBooks_Backfill_ResumeLater": "In den Memory-Book-Jobs als pausiert aufgeführt. Setze es dort fort; gespeicherte Einträge bleiben erhalten.",
   "STMemoryBooks_Backfill_NothingLeft": "Nichts mehr nachzuholen.",
+  "STMemoryBooks_Backfill_ResumeBlocked": "Einige Chats dieses pausierten Nachholens konnten hier nicht geprüft werden. Es bleibt in den Memory-Book-Jobs.",
   "STMemoryBooks_Backfill_Result": "{{completed}} von {{total}} gespeichert · {{generated}} generiert · {{shared}} wiederverwendet",
   "STMemoryBooks_Backfill_Resume": "Öffne den Chat erneut und starte den Vorgang noch einmal, um die verbleibenden Lücken zu füllen. Gespeicherte Einträge bleiben erhalten.",
   "STMemoryBooks_Backfill_Locked": "Öffne einen Einzelchat ohne Erzählermodus und ohne gesperrtes Memory Book.",

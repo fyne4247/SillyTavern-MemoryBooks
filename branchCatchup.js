@@ -53,6 +53,16 @@ async function resolveBookName(ref, file, { template, names, load }) {
     for (const name of candidates) {
         if (names.includes(name) && (await load(name))?.[marker]?.owner === owner(ref, file)) return name;
     }
+    // A book made under an earlier name template still carries this chat's name
+    // (or its end, when shortened). Keep it instead of making a duplicate.
+    const chatName = readableBranchBookName('{{chat}}', '', file);
+    const tail = chatName.slice(-24);
+    if (tail) {
+        for (const name of names) {
+            if (candidates.includes(name) || !name.includes(tail)) continue;
+            if ((await load(name))?.[marker]?.owner === owner(ref, file)) return name;
+        }
+    }
     return candidates.find(name => !names.includes(name)) ?? null;
 }
 
