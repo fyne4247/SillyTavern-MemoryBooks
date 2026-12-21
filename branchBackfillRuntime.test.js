@@ -471,3 +471,15 @@ test('a closed branch is bound at the end of the run only while its file is unch
     assert.ok(later.failed.length || later.unbound.includes('B'));
     assert.deepEqual(none, []);
 });
+
+test('with closed-chat binding off, a closed branch is never written and binds when opened', async () => {
+    const h = harness();
+    h.settings.moduleSettings.backfillBindClosedChats = false;
+    const saved = h.acceptChatSaves();
+    const before = JSON.stringify({ meta: h.meta.B, copy: h.copies.B });
+    const result = await h.run(await h.scan());
+    assert.deepEqual(result.failed, []);
+    assert.deepEqual(result.unbound, ['B']);
+    assert.deepEqual(saved, []);
+    assert.equal(JSON.stringify({ meta: h.meta.B, copy: h.copies.B }), before);
+});

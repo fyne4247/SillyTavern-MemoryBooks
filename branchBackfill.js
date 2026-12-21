@@ -529,11 +529,16 @@ export function createBranchBackfill(io) {
                 result.deferred = true;
             }
         }
-        // Chats that bind when opened instead.
+        // Chats that bind when opened instead. With closed-chat binding turned off, all of them do.
         result.unbound = [];
-        if (io.readChat && io.saveChat && !result.stopped) {
+        if (!result.stopped) {
+            const bindClosed = io.readChat && io.saveChat && io.bindClosed?.() !== false;
             for (const chat of included) {
                 if (!chat.written || chat === plan.root) continue;
+                if (!bindClosed) {
+                    result.unbound.push(chat.file);
+                    continue;
+                }
                 try {
                     if (!await bindClosedChat(plan, chat)) result.unbound.push(chat.file);
                 } catch {

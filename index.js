@@ -635,6 +635,7 @@ async function handleBranchBackfill(args = {}) {
     const engine = createBackfillRuntime({ io: branchIO, catchup: branchCatchup, task, settings, getPrompt: getEffectivePromptAsync });
     await showBackfillPopup(engine, task, {
       interval, mode, resume, autoStart: !!explicit, ref: getCurrentStmbChatRef(), onRecord: refreshStmbJobsUi,
+      bindClosed: settings.moduleSettings.backfillBindClosedChats !== false,
     });
   };
   backfillActive = true;
@@ -788,6 +789,7 @@ const defaultSettings = {
     autoConsolidationTargetTiers: [1],
     autoCreateLorebook: false,
     copyMemoryBooksOnBranch: true,
+    backfillBindClosedChats: true,
     autoAcceptGroupParticipants: false,
     characterAwareMemories: true,
     useSeparateGroupSidePrompts: true,
@@ -3085,6 +3087,9 @@ function validateSettings(settings) {
   }
   if (settings.moduleSettings.copyMemoryBooksOnBranch === undefined) {
     settings.moduleSettings.copyMemoryBooksOnBranch = true;
+  }
+  if (typeof settings.moduleSettings.backfillBindClosedChats !== "boolean") {
+    settings.moduleSettings.backfillBindClosedChats = true;
   }
   if (settings.moduleSettings.autoAcceptGroupParticipants === undefined) {
     settings.moduleSettings.autoAcceptGroupParticipants = false;
@@ -11559,6 +11564,8 @@ async function buildSettingsTemplateData({ includeSidePromptSets = false } = {})
     autoCreateLorebook: settings.moduleSettings.autoCreateLorebook ?? false,
     copyMemoryBooksOnBranch:
       settings.moduleSettings.copyMemoryBooksOnBranch !== false,
+    backfillBindClosedChats:
+      settings.moduleSettings.backfillBindClosedChats !== false,
     lorebookNameTemplate:
       settings.moduleSettings.lorebookNameTemplate ||
       "LTM - {{char}} - {{chat}}",
@@ -12063,6 +12070,12 @@ function setupSettingsEventListeners(popupInstance = currentPopupInstance) {
       return;
     }
 
+    if (e.target.matches("#stmb-backfill-bind-closed-chats")) {
+      settings.moduleSettings.backfillBindClosedChats = e.target.checked;
+      saveSettingsDebounced();
+      return;
+    }
+
     if (e.target.matches("#stmb-manual-mode-enabled")) {
       const isEnabling = e.target.checked;
 
@@ -12560,6 +12573,9 @@ function persistMainPopupSettings(popupElement) {
   const copyMemoryBooksOnBranch =
     popupElement.querySelector("#stmb-copy-memory-books-on-branch")?.checked ??
     (settings.moduleSettings.copyMemoryBooksOnBranch !== false);
+  const backfillBindClosedChats =
+    popupElement.querySelector("#stmb-backfill-bind-closed-chats")?.checked ??
+    (settings.moduleSettings.backfillBindClosedChats !== false);
   const autoHideMode =
     popupElement.querySelector("#stmb-auto-hide-mode")?.value ??
     getAutoHideMode(settings.moduleSettings);
@@ -12728,6 +12744,14 @@ function persistMainPopupSettings(popupElement) {
     (settings.moduleSettings.copyMemoryBooksOnBranch !== false)
   ) {
     settings.moduleSettings.copyMemoryBooksOnBranch = copyMemoryBooksOnBranch;
+    hasChanges = true;
+  }
+
+  if (
+    backfillBindClosedChats !==
+    (settings.moduleSettings.backfillBindClosedChats !== false)
+  ) {
+    settings.moduleSettings.backfillBindClosedChats = backfillBindClosedChats;
     hasChanges = true;
   }
 

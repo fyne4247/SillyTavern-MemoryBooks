@@ -110,7 +110,9 @@ export async function showBackfillPopup(engine, task, options) {
     add(mode, 'option', tr('STMemoryBooks_SidePrompts', 'Side Prompts')).value = 'sideprompts';
     mode.value = options.mode;
     const update = button(controls, tr('STMemoryBooks_Backfill_Update', 'Update preview'), scan);
-    const warning = add(preview, 'p', tr('STMemoryBooks_Backfill_Confirm', 'Selected chats may make paid AI requests, including extra requests for compaction. Each result saves without a separate preview. Each chat is bound to its new book at the end of the run unless it changed in the meantime.'));
+    const warning = add(preview, 'p', options.bindClosed === false
+        ? tr('STMemoryBooks_Backfill_ConfirmBindOnOpen', 'Selected chats may make paid AI requests, including extra requests for compaction. Each result saves without a separate preview. The open chat is bound to its new book at the end of the run; other chats are bound when you next open them.')
+        : tr('STMemoryBooks_Backfill_Confirm', 'Selected chats may make paid AI requests, including extra requests for compaction. Each result saves without a separate preview. Each chat is bound to its new book at the end of the run unless it changed in the meantime.'));
     const rows = add(preview, 'div', '', 'stmb-backfill-rows');
     const details = add(root, 'div');
     const footer = add(root, 'div', '', 'stmb-backfill stmb-backfill-footer');
