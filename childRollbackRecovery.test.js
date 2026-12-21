@@ -37,7 +37,7 @@ function harness({ renderError } = {}) {
         selectedBook: 'book', verifiedNames: ['book'], groupBindings: {}, groupLocks: {},
         parentNames: ['Parent Book'], parentAvailable: true,
         cache: new CloneOnReadCache(),
-        storedOverrides: {}, presenceRequests: [], worldInfoListStatus: 200,
+        storedOverrides: {}, presenceRequests: [], worldInfoListStatus: 200, settingsStatus: 200,
         extraBooks: { 'Stale Chat Book': { entries: { 1: { uid: 1, start: 10, end: 12 } } } },
         get markers() { return this.metadata.STMemoryBooks; },
         set markers(markers) { this.metadata.STMemoryBooks = markers; },
@@ -133,7 +133,10 @@ function harness({ renderError } = {}) {
                 const overridden = await state.beforePresenceRead?.(url, request.signal);
                 if (overridden) return overridden;
                 const names = ['book', ...Object.keys(state.extraBooks)].filter(name => getDisk(name) != null);
-                if (url === '/api/settings/get') return { ok: true, json: async () => ({ world_names: names }) };
+                if (url === '/api/settings/get') {
+                    if (state.settingsStatus !== 200) return { ok: false, status: state.settingsStatus };
+                    return { ok: true, json: async () => ({ world_names: names }) };
+                }
                 if (state.worldInfoListStatus !== 200) return { ok: false, status: state.worldInfoListStatus };
                 return { ok: true, json: async () => names.map(name => ({ file_id: name, name: `Title for ${name}` })) };
             }
@@ -1167,7 +1170,8 @@ for (const canonicalChange of ['canonical removed', 'unrelated edit']) {
 for (const api of ['world-info list', 'legacy settings']) {
     test(`a cold-cache missing book cannot resume as an empty book using ${api}`, async () => {
         const state = await openInterruptedBooks();
-        if (api === 'legacy settings') state.worldInfoListStatus = 404;
+        // Without a usable settings name list, the full lorebook list decides.
+        if (api === 'world-info list') state.settingsStatus = 500;
         delete state.extraBooks.zother;
         assert.equal(state.cache.has('zother'), false);
         state.updateCheckpoint = true;
@@ -1181,13 +1185,14 @@ for (const api of ['world-info list', 'legacy settings']) {
         assert.deepEqual(state.metadataSaves, []);
         assert.deepEqual(state.errors, ['STMemoryBooks_AutoRollback_LoadFailed']);
         assert.deepEqual(state.presenceRequests, api === 'legacy settings'
-            ? ['/api/worldinfo/list', '/api/settings/get'] : ['/api/worldinfo/list']);
+            ? ['/api/settings/get'] : ['/api/settings/get', '/api/worldinfo/list']);
         assert.equal(state.metadata.STMemoryBooks?.autoRollbackForChild, undefined);
     });
 
     test(`a cold-cache empty book with a verified filename can resume using ${api}`, async () => {
         const state = await openInterruptedBooks();
-        if (api === 'legacy settings') state.worldInfoListStatus = 404;
+        // Without a usable settings name list, the full lorebook list decides.
+        if (api === 'world-info list') state.settingsStatus = 500;
         state.extraBooks.zother = { entries: {} };
         assert.equal(state.cache.has('zother'), false);
 
@@ -1204,10 +1209,12 @@ for (const api of ['world-info list', 'legacy settings']) {
 test('a successful list without the filename cannot be overridden by the display name', async () => {
     const state = await openInterruptedBooks();
     delete state.extraBooks.zother;
-    state.beforePresenceRead = () => ({ ok: true, json: async () => [{ file_id: 'other', name: 'zother' }] });
+    state.settingsStatus = 500;
+    state.beforePresenceRead = url => url === '/api/worldinfo/list'
+        ? { ok: true, json: async () => [{ file_id: 'other', name: 'zother' }] } : undefined;
     await state.run();
     assert.deepEqual(state.writtenBooks, ['book']);
-    assert.deepEqual(state.presenceRequests, ['/api/worldinfo/list']);
+    assert.deepEqual(state.presenceRequests, ['/api/settings/get', '/api/worldinfo/list']);
     assert.deepEqual(state.errors, ['STMemoryBooks_AutoRollback_LoadFailed']);
 });
 
@@ -1215,9 +1222,10 @@ test('a failed modern list does not count as confirmation of an empty book', asy
     const state = harness();
     state.disk = { entries: {} };
     state.worldInfoListStatus = 500;
+    state.settingsStatus = 500;
     await state.run();
     assert.deepEqual(state.errors, ['STMemoryBooks_AutoRollback_LoadFailed']);
-    assert.deepEqual(state.presenceRequests, ['/api/worldinfo/list']);
+    assert.deepEqual(state.presenceRequests, ['/api/settings/get', '/api/worldinfo/list']);
     assert.deepEqual(state.writtenBooks, []);
 });
 

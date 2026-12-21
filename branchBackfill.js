@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import {
-    branchBookMarker, branchBookOwner, branchBookBinding, branchBookName, acceptsBranchBinding,
+    branchBookMarker, branchBookOwner, branchBookBinding, branchBookNameCandidates, resolveBranchBookName, acceptsBranchBinding,
+    applyBranchAttachment,
     sharedMessageCount, inheritBranchBook, getReportCheckpointEnd, isCurrentReport, nextBranchBookName,
 } from './branchCatchup.js';
 import { cloneLorebookForBranch, collectKnownBranchNames } from './branchLorebooks.js';
@@ -83,8 +84,10 @@ function relatedChats(root, all) {
     remaining.delete(root);
     for (const parent of found) {
         for (const other of remaining) {
-            const shared = sharedMessageCount(parent.messages, other.messages);
-            if (!shared || (!linked(parent, other) && (shared < 2 || parent.messages[1].send_date == null))) continue;
+            const isLinked = linked(parent, other);
+            // A linked branch may be an import whose copied history has no dates.
+            const shared = sharedMessageCount(parent.messages, other.messages, { blankDates: isLinked });
+            if (!shared || (!isLinked && (shared < 2 || parent.messages[1].send_date == null))) continue;
             found.push(other);
             remaining.delete(other);
         }
@@ -230,12 +233,53 @@ export function createBranchBackfill(io) {
         return data;
     }
 
+    /**
+     * The best book for an unbound chat to start from: another chat in the family
+     * whose bound book it alone owns and whose transcript checks pass, with the most
+     * memories inside the history the two chats share. Only those memories and side
+     * prompt checkpoints are copied. Null when no chat qualifies.
+     */
+    async function findDonor(chat, family, manual, generated) {
+        const { ref, file, messages } = chat;
+        let best = null;
+        for (const other of family) {
+            if (other === chat || other.meta.STMemoryBooks?.narratorMode?.enabled) continue;
+            const name = currentBook(other, manual);
+            if (!name || !io.names().includes(name)) continue;
+            try {
+                const shared = sharedMessageCount(messages, other.messages, { blankDates: linked(chat, other) });
+                if (!shared) continue;
+                const sharedEnd = shared - 1;
+                const data = await readBook(name, true);
+                if (bookOwner(data, ref) !== other.file) continue;
+                const state = data[branchBookMarker];
+                if (state && (state.owner !== branchBookOwner(ref, other.file) || state.manual !== manual ||
+                    await prefix(other.messages, state.end) !== state.hash)) continue;
+                const covered = memoryRanges(data, other.file, other.messages.length)
+                    .filter(range => range.end <= sharedEnd).reduce((end, range) => Math.max(end, range.end), -1);
+                if (covered < 0) continue;
+                // Most shared coverage wins; on a tie prefer a chat linked as a branch.
+                const score = [covered, Number(linked(chat, other))];
+                if (best && (best.score[0] > score[0] || (best.score[0] === score[0] && best.score[1] >= score[1]))) continue;
+                const seed = await inheritBranchBook(data, { source: name, ref: other.ref }, file, generated, null, sharedEnd);
+                if (!seed) continue;
+                best = { chat: other, name, sharedEnd, seed, score };
+            } catch {
+                // A book that cannot be verified is never copied.
+            }
+        }
+        return best;
+    }
+
     async function prepareBook(chat, family, rows, manual) {
         const { ref, file, meta, messages } = chat;
         const bound = currentBook(chat, manual);
-        const base = await branchBookName(ref, file);
-        const generated = nextBranchBookName(base, bound);
         const names = io.names();
+        const base = await resolveBranchBookName(ref, file, {
+            template: io.template?.(), names, load: name => readBook(name, true),
+        });
+        if (!base) throw failure('book');
+        const generated = nextBranchBookName(base, bound);
         const attached = meta.STMemoryBooks?.branchCatchupAttachedBooks?.[manual ? 'manual' : 'chat'];
         if ((!bound && attached) || (bound && !names.includes(bound))) throw failure('book');
 
@@ -251,7 +295,16 @@ export function createBranchBackfill(io) {
             if (!bound) throw failure('book');
         }
         if (attached === generated && bound !== generated) throw failure('book');
-        if (!bound) return { name: generated, data: { entries: {} }, exists: false };
+        if (!bound) {
+            // No book yet: start from the related chat whose own book covers the most shared history.
+            const donor = await findDonor(chat, family, manual, generated);
+            if (!donor) return { name: generated, data: { entries: {} }, exists: false };
+            return {
+                name: generated, data: donor.seed.data, exists: false, reportsFromParent: donor.seed.reports,
+                source: { name: donor.name, expected: fingerprint(donor.seed.data), parent: donor.chat, donor: { generated } },
+                sharedEnd: donor.sharedEnd,
+            };
+        }
         const data = await readBook(bound, true);
         if (generated !== base && data[branchBookMarker]?.owner !== branchBookOwner(ref, file)) throw failure('book');
         const owner = bookOwner(data, ref);
@@ -269,12 +322,13 @@ export function createBranchBackfill(io) {
             // The owner may already have attached its independent book before
             // an interrupted child's first save. Prove that exact relationship.
             const next = currentBook(parent, manual);
-            if (!next || next !== nextBranchBookName(await branchBookName(ref, parent.file), bound)) throw failure('book');
+            const candidates = await branchBookNameCandidates(ref, parent.file, io.template?.());
+            if (!next || !candidates.some(base => next === nextBranchBookName(base, bound))) throw failure('book');
             const proof = (await readBook(next, true))[branchBookMarker];
             if (proof?.owner !== branchBookOwner(ref, parent.file) || proof.manual !== manual ||
                 proof.inherited !== bound || await prefix(parent.messages, proof.end) !== proof.hash) throw failure('book');
         }
-        const sharedEnd = parent ? sharedMessageCount(messages, parent.messages) - 1 : -1;
+        const sharedEnd = parent ? sharedMessageCount(messages, parent.messages, { blankDates: linked(chat, parent) }) - 1 : -1;
         const state = data[branchBookMarker];
         if (state && (!parent || state.owner !== branchBookOwner(ref, owner) || state.manual !== manual ||
             await prefix(parent.messages, state.end) !== state.hash)) throw failure('changed');
@@ -372,9 +426,14 @@ export function createBranchBackfill(io) {
         if (io.busy(ref, name, chat.reportTitles)) throw failure('busy');
         if (!sameChat(chat, await io.read(ref, file), manual)) throw failure('changed');
         if (chat.source && !chat.exists) {
-            const { parent, expected, name: inherited } = chat.source;
-            if ((parent && !sameChat(parent, await io.read(ref, parent.file), manual)) ||
-                fingerprint(await readBook(inherited, true)) !== expected) throw failure('changed');
+            const { parent, expected, name: inherited, donor } = chat.source;
+            if (parent && !sameChat(parent, await io.read(ref, parent.file), manual)) throw failure('changed');
+            const source = await readBook(inherited, true);
+            // A donor's book may grow in the same run. Only the part copied from it must be unchanged.
+            const current = donor
+                ? (await inheritBranchBook(source, { source: inherited, ref: parent.ref }, file, donor.generated, null, chat.sharedEnd))?.data
+                : source;
+            if (!current || fingerprint(current) !== expected) throw failure('changed');
         }
         if (writing) {
             const rows = await io.list(ref);
@@ -421,7 +480,38 @@ export function createBranchBackfill(io) {
         });
     }
 
-    async function run(plan, selected, progress = () => {}) {
+    /**
+     * Bind a closed chat to the book this run wrote for it. Only when the chat on
+     * disk is unchanged since the scan, the book's ownership and transcript checks
+     * pass, and the file is still identical just before the save. The save keeps
+     * every record and only changes chat metadata. Otherwise binding waits until
+     * the chat is opened. Returns whether the chat is bound.
+     */
+    async function bindClosedChat(plan, chat) {
+        const { manual } = plan;
+        const { ref, file, name } = chat;
+        return io.lane(name, async () => {
+            const records = await io.readChat(ref, file);
+            if (!Array.isArray(records) || !records[0]?.chat_metadata) return false;
+            const fresh = { meta: records[0].chat_metadata, messages: records.slice(1) };
+            if (!sameChat(chat, fresh, manual)) return false;
+            const book = await readBook(name, true);
+            const state = book[branchBookMarker];
+            if (!state || state.owner !== branchBookOwner(ref, file) || state.manual !== manual ||
+                await prefix(fresh.messages, state.end) !== state.hash) return false;
+            const bound = currentBook(fresh, manual);
+            if (!acceptsBranchBinding(fresh.meta, bound, name, manual, state.inherited)) return false;
+            const meta = structuredClone(fresh.meta);
+            if (!applyBranchAttachment(meta, { bound, file, name, manual, book, generated: bound !== name })) return true;
+            const latest = await io.readChat(ref, file);
+            if (JSON.stringify(latest) !== JSON.stringify(records)) return false;
+            await io.saveChat(ref, file, [{ ...records[0], chat_metadata: meta }, ...records.slice(1)]);
+            return true;
+        });
+    }
+
+    // control.paused() stops between jobs; control.onJobs gets the ordered job list before the first one.
+    async function run(plan, selected, progress = () => {}, control = {}) {
         const included = plan.branches.filter(chat => !chat.blocked && selected.has(chat.file));
         const jobs = included.flatMap(chat => [...chat.memories, ...chat.reports].map(op => ({ chat, op })));
         jobs.sort((a, b) => a.op.end - b.op.end || Number(a.op.kind === 'report') - Number(b.op.kind === 'report'));
@@ -429,14 +519,21 @@ export function createBranchBackfill(io) {
         for (const chat of included) {
             if (chat.split && !chat.memories.length && !chat.reports.length) jobs.push({ chat, op: { kind: 'split' } });
         }
-        const result = { total: jobs.length, completed: 0, generated: 0, shared: 0, failed: [], stopped: false };
+        const result = { total: jobs.length, completed: 0, generated: 0, shared: 0, failed: [], errors: [], stopped: false, paused: false };
+        const view = ({ chat, op }) => ({ file: chat.file, kind: op.kind, start: op.start, end: op.end, title: op.recipe?.title || '' });
+        control.onJobs?.(jobs.map(view));
         let lastEnd;
         let reuse = [];
         try {
-            for (const { chat, op } of jobs) {
+            for (const [index, { chat, op }] of jobs.entries()) {
                 if (chat.failed) continue;
+                if (control.paused?.()) {
+                    result.paused = true;
+                    break;
+                }
                 guard(plan.root, plan.manual);
-                progress({ ...result, file: chat.file, op: { kind: op.kind, start: op.start, end: op.end } });
+                const job = view({ chat, op });
+                progress({ ...result, index, file: chat.file, op: job });
                 try {
                     if (op.kind === 'split') {
                         await commit(plan, chat, { data: structuredClone(chat.data) }, chat.sharedEnd);
@@ -463,6 +560,12 @@ export function createBranchBackfill(io) {
                     guard(plan.root, plan.manual);
                     chat.failed = true;
                     result.failed.push({ file: chat.file, reason: error.backfillReason || 'unavailable' });
+                    // What failed and why, for the popup and the console. A coded failure's message is only its code.
+                    const message = String(error?.message || '');
+                    result.errors.push({
+                        file: chat.file, job: view({ chat, op }), error,
+                        detail: message && message !== error?.backfillReason ? message : '',
+                    });
                 }
             }
         } catch (error) {
@@ -476,6 +579,23 @@ export function createBranchBackfill(io) {
                 if (branchBookBinding(io.meta(), plan.manual) !== plan.root.name) result.deferred = true;
             } catch {
                 result.deferred = true;
+            }
+        }
+        // Chats that bind when opened instead. With closed-chat binding turned off, all of them do.
+        result.unbound = [];
+        if (!result.stopped) {
+            const bindClosed = io.readChat && io.saveChat && io.bindClosed?.() !== false;
+            for (const chat of included) {
+                if (!chat.written || chat === plan.root) continue;
+                if (!bindClosed) {
+                    result.unbound.push(chat.file);
+                    continue;
+                }
+                try {
+                    if (!await bindClosedChat(plan, chat)) result.unbound.push(chat.file);
+                } catch {
+                    result.unbound.push(chat.file);
+                }
             }
         }
         return result;

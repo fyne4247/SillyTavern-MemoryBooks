@@ -243,6 +243,12 @@ test('a failed save stops only its own branch and the next scan fills only remai
     const result = await f.run(await f.scan());
     assert.deepEqual(result.failed.map(b => b.file), ['B']);
     assert.equal(result.completed, 7);
+    // The real error and the job it hit are kept for the popup and console.
+    assert.equal(result.errors.length, 1);
+    assert.equal(result.errors[0].file, 'B');
+    assert.equal(result.errors[0].detail, 'write failed');
+    assert.equal(result.errors[0].job.kind, 'memory');
+    assert.equal(result.errors[0].job.file, 'B');
     fail = false;
     f.calls.length = 0;
     const next = await f.run(await f.scan());
@@ -500,4 +506,65 @@ test('a closed owner finds only its verified replacement and never writes over a
         assert.equal(f.bound('B'), originalName);
         assert.deepEqual(f.books[originalName], original);
     }
+});
+
+test('a paused run stops between jobs, lists its jobs first, and a rescan finishes the rest', async () => {
+    const f = fixture();
+    const plan = await f.scan('both');
+    let listed = [];
+    let seen = 0;
+    const result = await createBranchBackfill(f.io).run(plan, new Set(plan.branches.map(b => b.file)), () => { seen++; }, {
+        paused: () => seen >= 2,
+        onJobs: jobs => { listed = jobs; },
+    });
+    assert.equal(result.paused, true);
+    assert.equal(result.stopped, false);
+    assert.equal(result.completed, 2);
+    assert.equal(listed.length, result.total);
+    assert.ok(listed.every(job => typeof job.file === 'string' && ['memory', 'report', 'split'].includes(job.kind)));
+    const rest = await f.run(await f.scan('both'));
+    assert.deepEqual(rest.failed, []);
+    assert.equal(rest.paused, false);
+    // Unbound branches now start from the memories the first run saved, so the rest needs no more jobs.
+    assert.ok(result.completed + rest.completed <= result.total);
+    assert.equal((await f.run(await f.scan('both'))).total, 0);
+});
+
+test('a linked import whose copied history has no dates joins the family; an unlinked one does not', async () => {
+    const f = fixture();
+    const undated = label => fork(f.chats.A, 5, 8, label).map((m, i) => (i < 5 ? { ...m, send_date: '' } : m));
+    f.chats.E = undated('E');
+    f.meta.E = { STMemoryBooks: {}, main_chat: 'A' };
+    const plan = await f.scan();
+    assert.ok(plan.branches.some(b => b.file === 'E'));
+    const g = fixture();
+    g.chats.F = fork(g.chats.A, 5, 8, 'F').map((m, i) => (i < 5 ? { ...m, send_date: '' } : m));
+    g.meta.F = { STMemoryBooks: {} };
+    assert.ok(!(await g.scan()).branches.some(b => b.file === 'F'));
+    const result = await f.run(plan, ['E']);
+    assert.deepEqual(result.failed, []);
+    const book = await f.open('E');
+    assert.equal(Object.values(book.entries).map(e => e.content).join(' '), f.chats.E.map(m => m.mes).join(' '));
+});
+
+test('an unbound branch starts from the related chat whose own book covers the most shared history', async () => {
+    const f = fixture();
+    // A owns a book; B (shares 0-4 with A) and C (shares 0-8 with B) have none.
+    f.bind('A', 'A book');
+    f.books['A book'] = { entries: { 0: memory('A', 0, 3), 1: memory('A', 4, 7, 1, 'A only') } };
+    f.bind('B', 'B book');
+    f.books['B book'] = { entries: { 0: memory('B', 0, 3, 0, 'B first'), 1: memory('B', 4, 7, 1, 'B second') } };
+    const original = structuredClone(f.books);
+    const plan = await f.scan();
+    const c = plan.branches.find(b => b.file === 'C');
+    // C shares 0-8 with B and 0-4 with A: B covers more, so both of B's memories carry over.
+    assert.deepEqual(c.memories.map(op => [op.start, op.end]), [[8, 9]]);
+    const result = await f.run(plan, ['C']);
+    assert.deepEqual(result.failed, []);
+    assert.deepEqual(f.books['A book'], original['A book']);
+    assert.deepEqual(f.books['B book'], original['B book']);
+    const book = await f.open('C');
+    const entries = Object.values(book.entries).sort((x, y) => x.STMB_start - y.STMB_start);
+    assert.deepEqual(entries.map(e => [e.STMB_chatId, e.STMB_start, e.content]),
+        [['C', 0, 'B first'], ['C', 4, 'B second'], ['C', 8, 'B8 C9']]);
 });

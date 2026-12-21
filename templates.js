@@ -286,6 +286,11 @@ export const generalSettingsTemplate = Handlebars.compile(`
             <span data-i18n="STMemoryBooks_CopyMemoryBooksOnBranch">Copy Memory Books when branching</span>
         </label>
         <small class="opacity50p" data-i18n="STMemoryBooks_CopyMemoryBooksOnBranchDesc">When enabled, new chat branches receive independent copies of their active chat-bound or manual Memory Books.</small>
+        <label class="checkbox_label">
+            <input type="checkbox" id="stmb-backfill-bind-closed-chats" {{#if backfillBindClosedChats}}checked{{/if}}>
+            <span data-i18n="STMemoryBooks_BackfillBindClosedChats">Bind closed chats at the end of a branch backfill</span>
+        </label>
+        <small class="opacity50p" data-i18n="STMemoryBooks_BackfillBindClosedChatsDesc">Saves each closed chat with its new book. Turn this off if you use SillyTavern in more than one tab or device at once: a message sent to that chat elsewhere at the same moment could be overwritten. When off, closed chats are bound when you next open them.</small>
         <div class="padding10 marginTop5 stmb-box">
             <label class="checkbox_label">
                 <input type="checkbox" id="stmb-auto-rollback-enabled" {{#if autoRollbackEnabled}}checked{{/if}}>

@@ -29,6 +29,8 @@ function harness() {
         name: i % 2 ? 'Speaker' : 'Guide', is_user: !!(i % 2), mes, send_date: 100 + i,
     }));
     const copies = { A: messages, B: structuredClone(messages) };
+    // Set to an array to accept closed-chat saves; left null they fail like an offline server.
+    let chatSaves = null;
     copies.B[3].mes = 'unique ending';
     const meta = { A: { STMemoryBooks: {} }, B: { STMemoryBooks: {}, main_chat: 'A' } };
     const settings = {
@@ -52,13 +54,20 @@ function harness() {
     const io = {
         ref: () => ({ type: 'character', avatarUrl: 'guide.png', fileName: 'A', characterName: 'Guide' }),
         manual: () => false, locked: () => false, messages: () => messages, meta: () => meta.A,
-        async post(path, { file_name, name }) {
+        async post(path, { file_name, name, chat }) {
             if (path === '/api/characters/chats') {
                 return Object.keys(copies).map(file => ({ file_name: file + '.jsonl', chat_metadata: disk(meta[file]) }));
             }
             if (path === '/api/chats/get') return disk([{ chat_metadata: meta[file_name] }, ...copies[file_name]]);
             if (path === '/api/worldinfo/list') return Object.keys(books).map(file_id => ({ file_id }));
+            if (path === '/api/settings/get') return { world_names: Object.keys(books) };
             if (path === '/api/worldinfo/get') return disk(books[name] || { entries: {} });
+            if (path === '/api/chats/save' && chatSaves) {
+                chatSaves.push(file_name);
+                meta[file_name] = disk(chat[0].chat_metadata);
+                copies[file_name] = disk(chat.slice(1));
+                return { ok: true };
+            }
             assert.fail(path);
         },
         names: () => Object.keys(books), load: name => disk(books[name]),
@@ -110,7 +119,8 @@ function harness() {
     const engine = deps.createBackfillRuntime({ io, catchup: createBranchCatchup(io), task, settings, getPrompt: p => p.prompt });
     const scan = (mode = 'both') => engine.scan({ mode, interval: 2 });
     const run = (plan, files = ['A', 'B'], progress) => engine.run(plan, new Set(files), progress);
-    return { deps, settings, meta, copies, reports, books, cache, saves, calls, scan, run, io, taskController };
+    return { deps, settings, meta, copies, reports, books, cache, saves, calls, scan, run, io, taskController,
+        acceptChatSaves: () => (chatSaves = []) };
 }
 
 test('real staged memories and versioned reports use the right transcript and survive a JSON save and rescan', async () => {
@@ -233,6 +243,8 @@ test('respect paused, externally targeted or modified reports, and skip generati
     h.settings.moduleSettings.tokenWarningThreshold = 1;
     const restricted = await h.run(await h.scan());
     assert.deepEqual(restricted.failed.map(b => b.reason), ['threshold', 'threshold']);
+    // A coded failure adds no detail beyond its notice.
+    assert.deepEqual(restricted.errors.map(e => e.detail), ['', '']);
     assert.equal(h.calls.length, 0);
     h.settings.moduleSettings.tokenWarningThreshold = 30000;
     assert.equal((await h.run(await h.scan('sideprompts'))).completed, 2);
@@ -303,7 +315,8 @@ test('a lane paused after preview cannot start, and progress never carries the p
     const progress = [];
     const result = await h.run(plan, ['A'], event => progress.push(event));
     assert.deepEqual(result.failed, [{ file: 'A', reason: 'busy' }]);
-    assert.deepEqual(progress[0].op, { kind: 'memory', start: 0, end: 1 });
+    // Only the side prompt's display title is added, never its recipe, profile or prompt.
+    assert.deepEqual(progress[0].op, { file: 'A', kind: 'memory', start: 0, end: 1, title: '' });
     assert.equal(h.saves.length, 0);
     assert.equal(h.calls.length, 0);
 });
@@ -355,73 +368,135 @@ function storageListing(h, listing, settings) {
 
 const httpError = status => Object.assign(new Error(`HTTP ${status}`), { httpStatus: status });
 
-for (const status of [404, 405]) {
-    test(`legacy storage listing HTTP ${status} permits creating absent branch books`, async () => {
-        const h = harness();
-        const reads = storageListing(h, () => { throw httpError(status); },
-            () => ({ world_names: Object.keys(h.books) }));
-        const plan = await h.scan('memories');
-        assert.deepEqual(plan.branches.map(b => b.blocked), [undefined, undefined]);
-        assert.deepEqual((await h.run(plan)).failed, []);
-        assert.equal(Object.keys(h.books).length, 2);
-        assert.ok(reads.length >= 4);
-        assert.ok(reads.every((path, i) => path === (i % 2 === 0 ? '/api/worldinfo/list' : '/api/settings/get')));
-    });
+test('the settings name list alone permits creating absent branch books', async () => {
+    const h = harness();
+    const reads = storageListing(h, () => assert.fail('Unexpected full list'), () => ({ world_names: Object.keys(h.books) }));
+    const plan = await h.scan('memories');
+    assert.deepEqual(plan.branches.map(b => b.blocked), [undefined, undefined]);
+    assert.deepEqual((await h.run(plan)).failed, []);
+    assert.equal(Object.keys(h.books).length, 2);
+    assert.ok(reads.length >= 2);
+    assert.ok(reads.every(path => path === '/api/settings/get'));
+});
 
-    for (const differentCase of [false, true]) {
-        test(`legacy HTTP ${status} detects an occupied destination ${differentCase ? 'in a different case' : 'by exact name'}`, async () => {
+for (const status of [404, 500]) {
+    test(`settings HTTP ${status} falls back to the full lorebook list`, async () => {
+        const h = harness();
+        const reads = storageListing(h, () => Object.keys(h.books).map(file_id => ({ file_id })), () => { throw httpError(status); });
+        const plan = await h.scan('memories');
+        assert.deepEqual((await h.run(plan)).failed, []);
+        assert.ok(reads.every((path, i) => path === (i % 2 === 0 ? '/api/settings/get' : '/api/worldinfo/list')));
+    });
+}
+
+for (const differentCase of [false, true]) {
+    test(`the settings name list detects an occupied destination ${differentCase ? 'in a different case' : 'by exact name'}`, async () => {
+        const h = harness();
+        const generated = await branchBookName(h.io.ref(), 'A');
+        storageListing(h, () => assert.fail('Unexpected full list'), () => ({
+            world_names: [differentCase ? generated.toUpperCase() : generated],
+        }));
+        const plan = await h.scan('memories');
+        const result = await h.run(plan, ['A']);
+        assert.deepEqual(result.failed, [{ file: 'A', reason: 'changed' }]);
+        assert.deepEqual(h.saves, []);
+        assert.deepEqual(h.calls, []);
+    });
+}
+
+test('the settings name list confirms a genuinely existing empty bound book by normalized name', async () => {
+    const h = harness();
+    h.meta.A.world_info = 'My Book';
+    h.books['My Book'] = { entries: {} };
+    storageListing(h, () => assert.fail('Unexpected full list'), () => ({ world_names: ['MY BOOK'] }));
+    const plan = await h.scan('memories');
+    assert.equal(plan.root.name, 'My Book');
+    assert.equal(plan.root.blocked, undefined);
+});
+
+const badSettings = [() => ({}), () => ({ world_names: [null] }), () => { throw httpError(500); }];
+for (const scenario of [
+    { name: 'malformed full list', list: () => ({}) },
+    { name: 'invalid filename in the full list', list: () => [{ file_id: null }] },
+    { name: 'HTTP 500 from the full list', list: () => { throw httpError(500); } },
+]) {
+    for (const [index, settings] of badSettings.entries()) {
+        test(`storage lookup fails closed after unusable settings (${index}) and a ${scenario.name}`, async () => {
             const h = harness();
-            const generated = await branchBookName(h.io.ref(), 'A');
-            storageListing(h, () => { throw httpError(status); }, () => ({
-                world_names: [differentCase ? generated.toUpperCase() : generated],
-            }));
+            const reads = storageListing(h, scenario.list, settings);
             const plan = await h.scan('memories');
-            const result = await h.run(plan, ['A']);
-            assert.deepEqual(result.failed, [{ file: 'A', reason: 'changed' }]);
+            const result = await h.run(plan);
+            assert.deepEqual(result.failed.map(item => item.reason), ['unavailable', 'unavailable']);
+            assert.ok(reads.includes('/api/worldinfo/list'));
             assert.deepEqual(h.saves, []);
             assert.deepEqual(h.calls, []);
         });
     }
 }
 
-test('legacy settings confirms a genuinely existing empty bound book by normalized name', async () => {
+test('storage lookup fails closed after a request timeout', async () => {
     const h = harness();
-    h.meta.A.world_info = 'My Book';
-    h.books['My Book'] = { entries: {} };
-    storageListing(h, () => { throw httpError(404); }, () => ({ world_names: ['MY BOOK'] }));
-    const plan = await h.scan('memories');
-    assert.equal(plan.root.name, 'My Book');
-    assert.equal(plan.root.blocked, undefined);
+    const reads = storageListing(h, () => assert.fail('Unexpected full list'), () => { throw new Error('Request timed out'); });
+    const result = await h.run(await h.scan('memories'));
+    assert.deepEqual(result.failed.map(item => item.reason), ['unavailable', 'unavailable']);
+    assert.ok(reads.every(path => path === '/api/settings/get'));
+    assert.deepEqual(h.saves, []);
 });
 
-for (const scenario of [
-    { name: 'malformed modern listing', list: () => ({}), fallback: false },
-    { name: 'invalid modern filename', list: () => [{ file_id: null }], fallback: false },
-    { name: 'HTTP 500', list: () => { throw httpError(500); }, fallback: false },
-    { name: 'request timeout', list: () => { throw new Error('Request timed out'); }, fallback: false },
-    { name: 'malformed legacy settings', list: () => { throw httpError(404); }, settings: () => ({}), fallback: true },
-    { name: 'invalid legacy filename', list: () => { throw httpError(405); }, settings: () => ({ world_names: [null] }), fallback: true },
-]) {
-    test(`storage lookup fails closed after ${scenario.name}`, async () => {
-        const h = harness();
-        const reads = storageListing(h, scenario.list, scenario.settings ?? (() => assert.fail('Unexpected fallback')));
-        const plan = await h.scan('memories');
-        const result = await h.run(plan);
-        assert.deepEqual(result.failed.map(item => item.reason), ['unavailable', 'unavailable']);
-        assert.equal(reads.includes('/api/settings/get'), scenario.fallback);
-        assert.deepEqual(h.saves, []);
-        assert.deepEqual(h.calls, []);
-    });
-}
-
-test('backfill abort during legacy storage lookup produces no writes', async () => {
+test('backfill abort during the storage lookup produces no writes', async () => {
     const h = harness();
-    const reads = storageListing(h, () => { throw httpError(404); }, () => {
+    const reads = storageListing(h, () => assert.fail('Unexpected full list'), () => {
         h.taskController.abort();
         return { world_names: [] };
     });
     assert.equal((await h.run(await h.scan('memories'))).stopped, true);
-    assert.deepEqual(reads, ['/api/worldinfo/list', '/api/settings/get']);
+    assert.deepEqual(reads, ['/api/settings/get']);
     assert.deepEqual(h.saves, []);
     assert.deepEqual(h.calls, []);
+});
+
+test('a closed branch is bound at the end of the run only while its file is unchanged', async () => {
+    const h = harness();
+    const saved = h.acceptChatSaves();
+    const before = JSON.stringify(h.copies.B);
+    const result = await h.run(await h.scan());
+    assert.deepEqual(result.failed, []);
+    assert.deepEqual(result.unbound, []);
+    assert.deepEqual(saved, ['B']);
+    assert.equal(JSON.stringify(h.copies.B), before);
+    const name = h.meta.B.world_info;
+    assert.ok(name && h.books[name]);
+    assert.equal(name, h.meta.B.STMemoryBooks.branchCatchupAttachedBooks.chat);
+    assert.ok(h.meta.B.STMemoryBooks.highestMemoryProcessed >= 0);
+    assert.ok(!name.startsWith('STMB Branch'));
+
+    // A chat edited after the scan is left for its next open.
+    const g = harness();
+    const none = g.acceptChatSaves();
+    const plan = await g.scan();
+    const originalPost = g.io.post;
+    let edited = false;
+    g.io.post = async (path, body, signal) => {
+        if (path === '/api/chats/get' && body.file_name === 'B' && g.saves.length && !edited) {
+            edited = true;
+            g.meta.B = { ...g.meta.B, note: 'edited elsewhere' };
+            g.copies.B = [...g.copies.B, { mes: 'new', name: 'Guide', send_date: 'later', swipe_id: 0 }];
+        }
+        return originalPost(path, body, signal);
+    };
+    const later = await g.run(plan);
+    assert.ok(later.failed.length || later.unbound.includes('B'));
+    assert.deepEqual(none, []);
+});
+
+test('with closed-chat binding off, a closed branch is never written and binds when opened', async () => {
+    const h = harness();
+    h.settings.moduleSettings.backfillBindClosedChats = false;
+    const saved = h.acceptChatSaves();
+    const before = JSON.stringify({ meta: h.meta.B, copy: h.copies.B });
+    const result = await h.run(await h.scan());
+    assert.deepEqual(result.failed, []);
+    assert.deepEqual(result.unbound, ['B']);
+    assert.deepEqual(saved, []);
+    assert.equal(JSON.stringify({ meta: h.meta.B, copy: h.copies.B }), before);
 });

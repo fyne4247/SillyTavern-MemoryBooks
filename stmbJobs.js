@@ -1274,6 +1274,28 @@ export function registerStmbJobExecutor(type, executor) {
     jobExecutors.set(String(type), executor);
 }
 
+// Rows owned by other modules (a paused branch backfill), shown in every chat's panel.
+let extraRowsProvider = null;
+let extraRowsAction = null;
+export function registerStmbJobsExtraRows(provider, onAction) {
+    extraRowsProvider = provider;
+    extraRowsAction = onAction;
+    renderStmbJobsUi();
+}
+
+export function refreshStmbJobsUi() {
+    renderStmbJobsUi();
+}
+
+function getExtraRows() {
+    try {
+        return extraRowsProvider?.() || [];
+    } catch (error) {
+        console.warn(`${MODULE_NAME}: extra job rows failed`, error);
+        return [];
+    }
+}
+
 export function subscribeToStmbJobs(listener) {
     jobListeners.add(listener);
     return () => jobListeners.delete(listener);
@@ -1851,10 +1873,11 @@ function renderStmbJobsUi() {
         return;
     }
     const rows = getCurrentStoreRows();
+    const extraRows = getExtraRows();
     const activeCount = rows.filter(row => ACTIVE_STATES.has(String(row.state))).length;
     const reviewCount = rows.filter(row => row.state === 'needs_review' || row.state === 'awaiting_approval').length;
     const failureCount = rows.filter(row => ['failed', 'blocked'].includes(String(row.state))).length;
-    const heldCount = rows.filter(row => row.state === 'held').length;
+    const heldCount = rows.filter(row => row.state === 'held').length + extraRows.length;
     const totalBadge = activeCount + heldCount + failureCount;
     let summary = activeCount > 0
         ? tr('STMemoryBooks_Jobs_ActiveSummary', '{{count}} active job(s)', { count: activeCount })
@@ -1879,8 +1902,9 @@ function renderStmbJobsUi() {
     if (activeStore?.pauses.size) jobsActions.innerHTML += button('resume-all', tr('STMemoryBooks_Jobs_ResumeAll', 'Resume All'));
     if (retryableRows(activeStore).length) jobsActions.innerHTML += button('retry-visible', tr('STMemoryBooks_Jobs_RetryAll', 'Retry All'));
     jobsActions.innerHTML += button('originals', tr('STMemoryBooks_Compaction_OriginalContent', 'Original content'));
+    const extraHtml = extraRows.map(row => row.html).join('');
     if (rows.length === 0) {
-        jobsRows.innerHTML = `<div class="stmb-jobs-empty">${escapeHtml(tr('STMemoryBooks_Jobs_Empty', 'No Memory Books jobs.'))}</div>`;
+        jobsRows.innerHTML = extraHtml || `<div class="stmb-jobs-empty">${escapeHtml(tr('STMemoryBooks_Jobs_Empty', 'No Memory Books jobs.'))}</div>`;
         return;
     }
 
@@ -1889,7 +1913,7 @@ function renderStmbJobsUi() {
         title: getJobLabel,
         status: getJobStateLabel,
     });
-    jobsRows.innerHTML = groupJobRows(orderedRows, {
+    jobsRows.innerHTML = extraHtml + groupJobRows(orderedRows, {
         keyFor: getJobGroupKey,
         // Runs that need the user's attention stay on their own card where their buttons can be seen.
         canGroup: job => !needsOwnJobCard(job, currentRowsStore),
@@ -2050,6 +2074,10 @@ function handlePanelClick(event) {
     const target = event.target.closest?.('[data-action]');
     if (!target) return;
     const action = target.dataset.action;
+    if (action.startsWith('backfill-')) {
+        extraRowsAction?.(action, target);
+        return;
+    }
     if (handleQueueAction(action)) return;
     if (action === 'dismiss-terminal') {
         const store = jobStores.get(getStmbChatKey());

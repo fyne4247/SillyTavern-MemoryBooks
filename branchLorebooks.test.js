@@ -1995,7 +1995,7 @@ function createBranchStorageFixture({
     cachedName = 'Own Book',
     chatRef = { type: 'group', groupId: '4', chatId: 'Child' },
     getSessionStorage = () => undefined,
-    listStatus = 200, bookListing = ['Own Book'], settingsListing = bookListing,
+    listStatus = 200, bookListing = ['Own Book'], settingsListing = bookListing, settingsStatus = 200,
 } = {}) {
     const calls = [];
     const src = readFileSync(new URL('./index.js', import.meta.url), 'utf8');
@@ -2032,7 +2032,7 @@ function createBranchStorageFixture({
                     };
                 }
                 if (url === '/api/settings/get') {
-                    return { ok: true, json: async () => ({ world_names: settingsListing }) };
+                    return { ok: settingsStatus === 200, status: settingsStatus, json: async () => ({ world_names: settingsListing }) };
                 }
                 return { ok: true, json: async () => url === '/api/groups/all' ? groupsOnDisk : storedBook };
             },
@@ -2254,13 +2254,14 @@ test('accepts genuinely empty books on fresh reads and rechecks through the host
     assert.deepEqual(await native.readBranchSourceBook('Own Book'), storedBook);
     assert.deepEqual(await native.readBranchSourceBook('Own Book', previous), storedBook);
     assert.deepEqual(native.calls.map(([url]) => url), [
-        '/api/worldinfo/get', '/api/worldinfo/list', '/api/worldinfo/get', '/api/worldinfo/list',
+        '/api/worldinfo/get', '/api/settings/get', '/api/worldinfo/get', '/api/settings/get',
     ]);
 
-    const legacy = createBranchStorageFixture({ storedBook, listStatus: 404 });
-    assert.deepEqual(await legacy.readBranchSourceBook('Own Book', previous), storedBook);
-    assert.deepEqual(legacy.calls.map(([url]) => url), [
-        '/api/worldinfo/get', '/api/worldinfo/list', '/api/settings/get',
+    // Without a usable name list, the full lorebook list confirms it.
+    const fallback = createBranchStorageFixture({ storedBook, settingsStatus: 500 });
+    assert.deepEqual(await fallback.readBranchSourceBook('Own Book', previous), storedBook);
+    assert.deepEqual(fallback.calls.map(([url]) => url), [
+        '/api/worldinfo/get', '/api/settings/get', '/api/worldinfo/list',
     ]);
 });
 
@@ -2275,9 +2276,9 @@ test('distinguishes a missing source from a storage listing it cannot confirm', 
     await assert.rejects(unsupported.readBranchSourceBook('Own Book'), {
         code: 'STMB_BRANCH_SOURCE_UNCONFIRMED', message: /Could not verify/,
     });
-    const unavailable = createBranchStorageFixture({ storedBook, listStatus: 503 });
+    const unavailable = createBranchStorageFixture({ storedBook, listStatus: 503, settingsStatus: 503 });
     await assert.rejects(unavailable.readBranchSourceBook('Own Book'), { message: /Could not verify/ });
-    assert.deepEqual(unavailable.calls.map(([url]) => url), ['/api/worldinfo/get', '/api/worldinfo/list']);
+    assert.deepEqual(unavailable.calls.map(([url]) => url), ['/api/worldinfo/get', '/api/settings/get', '/api/worldinfo/list']);
 });
 
 for (const exists of [true, false]) {

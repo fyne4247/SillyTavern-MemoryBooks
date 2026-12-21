@@ -65,7 +65,8 @@ import { autoCreateLorebook } from "./autocreate.js";
 import { createBranchCatchup } from "./branchCatchup.js";
 import { createBackfillRuntime } from "./branchBackfillRuntime.js";
 import { findStoredBookName } from "./storedLorebookLookup.js";
-import { backfillNotice, showBackfillPopup } from "./branchBackfillPopup.js";
+import { backfillNotice, renderPausedBackfillRow, showBackfillPopup } from "./branchBackfillPopup.js";
+import { BACKFILL_RESUME_KEY, clearPausedBackfill, getPausedBackfill, readPausedBackfills } from "./branchBackfillResume.js";
 import { setBranchDistributor } from "./sidePrompts.js";
 import {
   createBranchLorebookController, getGroupChatMetadata, hasCompletedChildRollback,
@@ -282,6 +283,8 @@ import {
   subscribeToStmbJobs,
   updateHighestMemoryProcessedForChatRef,
   withStmbWriteLane,
+  registerStmbJobsExtraRows,
+  refreshStmbJobsUi,
 } from "./stmbJobs.js";
 import {
   ROLLBACK_SCOPE_AFFECTED,
@@ -574,6 +577,8 @@ let hasBeenInitialized = false;
 const manualCatchup = () => !!initializeSettings().moduleSettings.manualModeEnabled;
 const branchIO = {
   ref: getCurrentStmbChatRef,
+  // Branch books follow the same name template as auto-created books.
+  template: () => initializeSettings().moduleSettings.lorebookNameTemplate,
   messages: () => chat,
   meta: () => chat_metadata,
   manual: manualCatchup,
@@ -609,8 +614,14 @@ async function handleBranchBackfill(args = {}) {
     return "";
   }
   const settings = initializeSettings();
-  const interval = Number(args.interval ?? settings.moduleSettings.autoSummaryInterval ?? 50);
-  const mode = String(args.mode ?? "both").trim().toLowerCase();
+  // With no settings given, pick up this character's paused backfill (also when the jobs list is hidden).
+  // Only the jobs list's Resume passes a record and starts at once; the command and menu open the preview prefilled.
+  const current = getCurrentStmbChatRef();
+  const explicit = args.resume && typeof args.resume === "object" ? args.resume : null;
+  const resume = explicit || (args.interval == null && args.mode == null && current?.type === "character"
+    ? getPausedBackfill(current.avatarUrl) : null);
+  const interval = Number(resume?.interval ?? args.interval ?? settings.moduleSettings.autoSummaryInterval ?? 50);
+  const mode = String(resume?.mode ?? args.mode ?? "both").trim().toLowerCase();
   if (!["both", "memories", "sideprompts"].includes(mode)) {
     toastr.warning(tr("STMemoryBooks_Backfill_Mode", "Use both, memories or sideprompts."), "STMemoryBooks");
     return "";
@@ -622,9 +633,13 @@ async function handleBranchBackfill(args = {}) {
   const task = createStmbInFlightTask("BranchBackfill");
   const run = async () => {
     const engine = createBackfillRuntime({ io: branchIO, catchup: branchCatchup, task, settings, getPrompt: getEffectivePromptAsync });
-    await showBackfillPopup(engine, task, { interval, mode });
+    await showBackfillPopup(engine, task, {
+      interval, mode, resume, autoStart: !!explicit, ref: getCurrentStmbChatRef(), onRecord: refreshStmbJobsUi,
+      bindClosed: settings.moduleSettings.backfillBindClosedChats !== false,
+    });
   };
   backfillActive = true;
+  refreshStmbJobsUi();
   try {
     const locks = globalThis.navigator?.locks;
     if (locks) {
@@ -636,8 +651,48 @@ async function handleBranchBackfill(args = {}) {
   } finally {
     task.finish();
     backfillActive = false;
+    refreshStmbJobsUi();
   }
   return "";
+}
+
+// Paused branch backfills stay in the jobs list, in every chat, until they finish or are discarded.
+function pausedBackfillRows() {
+  const ref = getCurrentStmbChatRef();
+  return Object.values(readPausedBackfills()).map(record => ({
+    html: renderPausedBackfillRow(record, {
+      canResume: ref?.type === "character" && ref.avatarUrl === record.avatarUrl,
+      active: backfillActive,
+    }),
+  }));
+}
+
+function handlePausedBackfillAction(action, target) {
+  let avatarUrl = "";
+  try { avatarUrl = decodeURIComponent(target.dataset.avatar || ""); } catch { return; }
+  const record = getPausedBackfill(avatarUrl);
+  if (!record || backfillActive) return;
+  if (action === "backfill-discard") {
+    clearPausedBackfill(avatarUrl);
+    refreshStmbJobsUi();
+  } else if (action === "backfill-resume") {
+    const ref = getCurrentStmbChatRef();
+    if (ref?.type !== "character" || ref.avatarUrl !== avatarUrl) {
+      toastr.info(tr("STMemoryBooks_Backfill_OpenToResume", "Open a chat with {{name}} to resume.",
+        { name: record.characterName || record.origin }), "STMemoryBooks");
+      return;
+    }
+    handleBranchBackfill({ resume: record });
+  }
+}
+
+function initPausedBackfillRows() {
+  registerStmbJobsExtraRows(pausedBackfillRows, handlePausedBackfillAction);
+  eventSource.on(event_types.CHAT_CHANGED, refreshStmbJobsUi);
+  // Another tab may pause, finish or discard one.
+  window.addEventListener("storage", event => {
+    if (event.key === BACKFILL_RESUME_KEY || event.key === null) refreshStmbJobsUi();
+  });
 }
 
 function branchArgument() {
@@ -734,6 +789,7 @@ const defaultSettings = {
     autoConsolidationTargetTiers: [1],
     autoCreateLorebook: false,
     copyMemoryBooksOnBranch: true,
+    backfillBindClosedChats: true,
     autoAcceptGroupParticipants: false,
     characterAwareMemories: true,
     useSeparateGroupSidePrompts: true,
@@ -3031,6 +3087,9 @@ function validateSettings(settings) {
   }
   if (settings.moduleSettings.copyMemoryBooksOnBranch === undefined) {
     settings.moduleSettings.copyMemoryBooksOnBranch = true;
+  }
+  if (typeof settings.moduleSettings.backfillBindClosedChats !== "boolean") {
+    settings.moduleSettings.backfillBindClosedChats = true;
   }
   if (settings.moduleSettings.autoAcceptGroupParticipants === undefined) {
     settings.moduleSettings.autoAcceptGroupParticipants = false;
@@ -11505,6 +11564,8 @@ async function buildSettingsTemplateData({ includeSidePromptSets = false } = {})
     autoCreateLorebook: settings.moduleSettings.autoCreateLorebook ?? false,
     copyMemoryBooksOnBranch:
       settings.moduleSettings.copyMemoryBooksOnBranch !== false,
+    backfillBindClosedChats:
+      settings.moduleSettings.backfillBindClosedChats !== false,
     lorebookNameTemplate:
       settings.moduleSettings.lorebookNameTemplate ||
       "LTM - {{char}} - {{chat}}",
@@ -12009,6 +12070,12 @@ function setupSettingsEventListeners(popupInstance = currentPopupInstance) {
       return;
     }
 
+    if (e.target.matches("#stmb-backfill-bind-closed-chats")) {
+      settings.moduleSettings.backfillBindClosedChats = e.target.checked;
+      saveSettingsDebounced();
+      return;
+    }
+
     if (e.target.matches("#stmb-manual-mode-enabled")) {
       const isEnabling = e.target.checked;
 
@@ -12506,6 +12573,9 @@ function persistMainPopupSettings(popupElement) {
   const copyMemoryBooksOnBranch =
     popupElement.querySelector("#stmb-copy-memory-books-on-branch")?.checked ??
     (settings.moduleSettings.copyMemoryBooksOnBranch !== false);
+  const backfillBindClosedChats =
+    popupElement.querySelector("#stmb-backfill-bind-closed-chats")?.checked ??
+    (settings.moduleSettings.backfillBindClosedChats !== false);
   const autoHideMode =
     popupElement.querySelector("#stmb-auto-hide-mode")?.value ??
     getAutoHideMode(settings.moduleSettings);
@@ -12674,6 +12744,14 @@ function persistMainPopupSettings(popupElement) {
     (settings.moduleSettings.copyMemoryBooksOnBranch !== false)
   ) {
     settings.moduleSettings.copyMemoryBooksOnBranch = copyMemoryBooksOnBranch;
+    hasChanges = true;
+  }
+
+  if (
+    backfillBindClosedChats !==
+    (settings.moduleSettings.backfillBindClosedChats !== false)
+  ) {
+    settings.moduleSettings.backfillBindClosedChats = backfillBindClosedChats;
     hasChanges = true;
   }
 
@@ -15748,6 +15826,7 @@ async function init() {
   // Side prompt jobs saved before a reload are resumed as soon as the queue starts.
   ensureSidePromptJobExecutorRegistered();
   subscribeToStmbJobs(handleStmbJobStateChanged);
+  initPausedBackfillRows();
   initStmbJobsIfTopInfoBarEnabled();
 
   // Preload side prompt names cache for autocomplete

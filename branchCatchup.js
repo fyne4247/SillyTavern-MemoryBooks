@@ -11,7 +11,60 @@ const binding = (meta, manual) => (manual ? meta.STMemoryBooks?.manualLorebook :
 const attachmentMode = manual => manual ? 'manual' : 'chat';
 const checkpoints = entry => Object.keys(entry).filter(k => /^STMB_sp_.+_lastMsgId$/.test(k));
 const legacyCheckpoints = ['STMB_tracker_lastMsgId', 'STMB_score_lastMsgId'];
-const bookName = async (ref, file) => 'STMB Branch ' + (await prefix([{ mes: owner(ref, file) }], 0)).replace(':', '-').slice(0, 24);
+// Books made before readable names. Still found and accepted, never chosen for a new book
+// unless the readable name belongs to another book.
+const legacyBookName = async (ref, file) => 'STMB Branch ' + (await prefix([{ mes: owner(ref, file) }], 0)).replace(':', '-').slice(0, 24);
+const DEFAULT_TEMPLATE = 'LTM - {{char}} - {{chat}}';
+const MAX_NAME = 60;
+
+/**
+ * The readable name for a branch's book, from the Memory Books name template.
+ * Deterministic for a character and chat file: {{user}} is left out because the
+ * persona can change. A chat name that repeats the character's name drops that
+ * prefix, and an over-long name keeps its end, where "Branch #N" is.
+ */
+export function readableBranchBookName(template, characterName, file) {
+    let pattern = String(template || '').trim() || DEFAULT_TEMPLATE;
+    const character = String(characterName || '').trim();
+    let chat = String(file || '').trim();
+    if (character && pattern.includes('{{char}}') && chat.startsWith(character + ' - ')) chat = chat.slice(character.length + 3);
+    // Every branch needs its own name.
+    if (!pattern.includes('{{chat}}')) pattern += ' - {{chat}}';
+    let name = pattern.replace(/\{\{char\}\}/g, character).replace(/\{\{chat\}\}/g, chat).replace(/\{\{user\}\}/g, '');
+    name = name.replace(/[\/\\:*?"<>|]/g, '_').replace(/_{2,}/g, '_')
+        .replace(/(\s*-\s*){2,}/g, ' - ').replace(/^[\s-]+|[\s-]+$/g, '').replace(/\s{2,}/g, ' ');
+    if (name.length > MAX_NAME) name = '…' + name.slice(-(MAX_NAME - 1)).trimStart();
+    return name;
+}
+
+const bookName = async (ref, file, template) => readableBranchBookName(template, ref.characterName, file);
+
+/** The names this chat's book may have: readable first, then the legacy hash name. */
+async function bookNameCandidates(ref, file, template) {
+    return [...new Set([await bookName(ref, file, template), await legacyBookName(ref, file)])];
+}
+
+/**
+ * The base name for this chat's book: a candidate this chat already owns, else the
+ * first candidate no other book uses. Null when every candidate belongs to another book.
+ */
+async function resolveBookName(ref, file, { template, names, load }) {
+    const candidates = await bookNameCandidates(ref, file, template);
+    for (const name of candidates) {
+        if (names.includes(name) && (await load(name))?.[marker]?.owner === owner(ref, file)) return name;
+    }
+    // A book made under an earlier name template still carries this chat's name
+    // (or its end, when shortened). Keep it instead of making a duplicate.
+    const chatName = readableBranchBookName('{{chat}}', '', file);
+    const tail = chatName.slice(-24);
+    if (tail) {
+        for (const name of names) {
+            if (candidates.includes(name) || !name.includes(tail)) continue;
+            if ((await load(name))?.[marker]?.owner === owner(ref, file)) return name;
+        }
+    }
+    return candidates.find(name => !names.includes(name)) ?? null;
+}
 
 // A later fork may inherit this chat's own generated book. Derive exactly one
 // candidate from the current binding so a closed chat can find its pending split.
@@ -24,11 +77,20 @@ export function nextBranchBookName(base, bound) {
     return Number.isSafeInteger(next) ? `${base} (${next})` : base;
 }
 
-/** Keep discovery and verification on the same message identity as rollback. */
-export function sharedMessageCount(left, right) {
-    const keys = ['send_date', 'name', 'is_user', 'original_avatar', 'mes', 'swipe_id'];
+const blankDate = value => value == null || value === '';
+
+/**
+ * Keep discovery and verification on the same message identity as rollback.
+ * blankDates: a message with no send_date matches one that has a date when
+ * everything else is identical. Some imports leave dates out of the history they
+ * copy from the parent. Use it only for chats already linked as branches.
+ */
+export function sharedMessageCount(left, right, { blankDates = false } = {}) {
+    const keys = ['name', 'is_user', 'original_avatar', 'mes', 'swipe_id'];
+    const sameDate = (a, b) => (a ?? null) === (b ?? null) || (blankDates && (blankDate(a) || blankDate(b)));
     let count = 0;
     while (count < left.length && count < right.length && left[count] && right[count] &&
+        sameDate(left[count].send_date, right[count].send_date) &&
         keys.every(key => (left[count][key] ?? null) === (right[count][key] ?? null))) count++;
     return count;
 }
@@ -243,6 +305,33 @@ async function stageBranchEntry(seed, source, plan, file, name, end) {
     return { data, entry };
 }
 
+/**
+ * Bind a verified branch book in chat metadata and advance the memory boundary
+ * through contiguous ranges. A manually set boundary stays. Returns whether
+ * anything changed. The caller has already verified ownership and the transcript.
+ */
+function applyAttachment(meta, { bound, file, name, manual, book, generated }) {
+    const stmb = meta.STMemoryBooks ||= {};
+    const mode = attachmentMode(manual);
+    const rememberAttachment = generated && stmb.branchCatchupAttachedBooks?.[mode] !== name;
+    if (rememberAttachment) {
+        // Persist this with the binding so a later empty binding is recognizable as a removal.
+        stmb.branchCatchupAttachedBooks = { ...stmb.branchCatchupAttachedBooks, [mode]: name };
+    }
+    if (manual) stmb.manualLorebook = name;
+    else meta.world_info = name;
+    let high = stmb.highestMemoryProcessed ?? -1;
+    const ranges = Object.values(book.entries).filter(e => isRollbackBaseMemory(e) && e.STMB_chatId === file)
+        .map(getRollbackEntryRange).filter(Boolean).sort((a,b) => a.start - b.start);
+    for (const range of ranges) {
+        if (range.start <= high + 1) high = Math.max(high, range.end);
+    }
+    if (!stmb.highestMemoryProcessedManuallySet && high >= 0 && high > (stmb.highestMemoryProcessed ?? -1)) {
+        stmb.highestMemoryProcessed = high;
+    } else if (bound === name && !rememberAttachment) return false;
+    return true;
+}
+
 export function createBranchCatchup(io) {
     async function read(ref, file, signal) {
         const records = await io.post('/api/chats/get', {
@@ -306,7 +395,8 @@ export function createBranchCatchup(io) {
         const { ref, manual, end, contextEnd, contextHash } = plan;
         const bound = plannedBinding || '';
         if (shared <= contextEnd || (sharedBook && bound !== plan.source)) return;
-        const generated = await bookName(ref, file);
+        const generated = await resolveBookName(ref, file, { template: io.template?.(), names: io.names(), load: io.load });
+        if (!generated) return;
         const name = bound && bound !== plan.source ? bound : generated;
         if (name === plan.source) return;
         await io.lane(name, async () => {
@@ -405,7 +495,8 @@ export function createBranchCatchup(io) {
         const file = ref.fileName;
         const meta = io.meta();
         const bound = binding(meta, manual);
-        const base = await bookName(ref, file);
+        const base = await resolveBookName(ref, file, { template: io.template?.(), names: io.names(), load: io.load });
+        if (!base) return;
         const generated = nextBranchBookName(base, bound);
         const pending = io.names().includes(generated) ? await io.load(generated) : null;
         const state = pending?.[marker];
@@ -432,25 +523,7 @@ export function createBranchCatchup(io) {
         if (state.manual !== manual || !acceptsBinding(meta, bound, name, manual, state.inherited) || !isCurrent() ||
             await prefix(io.messages(), state.end) !== state.hash || !isCurrent() ||
             !acceptsBinding(meta, bound, name, manual, state.inherited)) return;
-        const stmb = meta.STMemoryBooks ||= {};
-        const mode = attachmentMode(manual);
-        const rememberAttachment = generated && stmb.branchCatchupAttachedBooks?.[mode] !== name;
-        if (rememberAttachment) {
-            // Persist this with the binding so a later empty binding is recognizable as a removal.
-            stmb.branchCatchupAttachedBooks = { ...stmb.branchCatchupAttachedBooks, [mode]: name };
-        }
-        if (manual) stmb.manualLorebook = name;
-        else meta.world_info = name;
-        let high = stmb.highestMemoryProcessed ?? -1;
-        const ranges = Object.values(book.entries).filter(e => isRollbackBaseMemory(e) && e.STMB_chatId === file)
-            .map(getRollbackEntryRange).filter(Boolean).sort((a,b) => a.start - b.start);
-        for (const range of ranges) {
-            if (range.start <= high + 1) high = Math.max(high, range.end);
-        }
-        if (!stmb.highestMemoryProcessedManuallySet && high >= 0 && high > (stmb.highestMemoryProcessed ?? -1)) {
-            stmb.highestMemoryProcessed = high;
-        } else if (bound === name && !rememberAttachment) return;
-        await io.saveMeta();
+        if (applyAttachment(meta, { bound, file, name, manual, book, generated })) await io.saveMeta();
     }
     return { prepare, withPreviousMemories, distribute, attach, read };
 }
@@ -458,6 +531,7 @@ export function createBranchCatchup(io) {
 // The full backfill uses the same ownership, attachment and inheritance rules.
 export {
     marker as branchBookMarker, owner as branchBookOwner, binding as branchBookBinding,
-    bookName as branchBookName, acceptsBinding as acceptsBranchBinding,
+    bookName as branchBookName, acceptsBinding as acceptsBranchBinding, applyAttachment as applyBranchAttachment, resolveBookName as resolveBranchBookName,
+    bookNameCandidates as branchBookNameCandidates, legacyBookName as legacyBranchBookName,
     inheritBook as inheritBranchBook, getReportCheckpointEnd, snapshotCurrent as isCurrentReport,
 };
