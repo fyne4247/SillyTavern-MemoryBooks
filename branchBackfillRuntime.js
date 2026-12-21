@@ -33,6 +33,7 @@ function branchProfile(settings, markers) {
         profile.effectiveConnection = {
             api: getCurrentApiInfo().completionSource || 'openai',
             model: ui.model || '', temperature: ui.temperature ?? 0.7,
+            reverseProxy: !!profile.connection?.reverseProxy,
         };
     } else {
         if (!profile.connection?.api) reject('profile');
@@ -65,8 +66,8 @@ function checkBranchRegex(settings) {
     }
 }
 
-function modelIdentity({ api, model, temperature, connectionProfileId }) {
-    return { api, model, temperature, connectionProfileId };
+function modelIdentity({ api, model, temperature, connectionProfileId, reverseProxy }) {
+    return { api, model, temperature, connectionProfileId, reverseProxy: !!reverseProxy };
 }
 
 function branchRenderer(user, character) {

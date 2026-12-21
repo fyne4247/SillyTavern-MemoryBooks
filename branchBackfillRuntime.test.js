@@ -93,14 +93,14 @@ function harness() {
     loadModule('chatcompile.js', deps, 'compileScene, toReadableText');
     loadModule('stmemory.js', deps, 'createMemory, appendAdditionalContextSection', `
         generateMemoryWithAI = async (prompt, profile) => {
-            state.calls.push({ type: 'memory', prompt, model: profile.effectiveConnection.model });
+            state.calls.push({ type: 'memory', prompt, model: profile.effectiveConnection.model, proxy: !!profile.effectiveConnection.reverseProxy });
             return { title: 'New memory', content: 'Summary ' + state.calls.length, keywords: ['guide'] };
         };
     `);
     loadModule('addlore.js', deps, 'addMemoryToLorebook, upsertLorebookEntryByTitle');
     loadModule('sidePrompts.js', deps, 'branchReportRecipes, generateBranchReport, stageBranchReport', `
         runLLM = async (prompt, conn) => {
-            state.calls.push({ type: 'report', prompt, model: conn.model });
+            state.calls.push({ type: 'report', prompt, model: conn.model, proxy: !!conn.reverseProxy });
             return 'Report ' + state.calls.length;
         };
     `);
@@ -158,6 +158,24 @@ test('the selected profile and locked persona follow each chat, even before the 
     assert.ok(h.calls.some(c => c.prompt.includes('Custom Guide.')));
     assert.ok(h.calls.some(c => c.prompt.includes('Update Branch user and Guide.')));
     assert.ok(h.calls.some(c => c.prompt.includes('Write for Speaker and Guide.')));
+});
+
+test('dynamic profiles preserve their own reverse proxy choice for memories and side prompts', async () => {
+    const h = harness();
+    h.settings.profiles[0].connection.reverseProxy = true;
+    h.settings.profiles[1].useDynamicSTSettings = true;
+    h.meta.B.STMemoryBooks.memoryProfileKey = 'two';
+    const plan = await h.scan();
+    assert.equal(h.calls.length, 0);
+    for (const [branch, proxy] of [[plan.root, true], [plan.branches[1], false]]) {
+        assert.equal(branch.memories[0].recipe.identity.connection.reverseProxy, proxy);
+        assert.equal(branch.reports[0].recipe.identity.connection.reverseProxy, proxy);
+    }
+    assert.equal((await h.run(plan)).completed, 8);
+    assert.ok(h.calls.every(c => c.model === 'default'));
+    for (const type of ['memory', 'report']) {
+        assert.deepEqual(h.calls.filter(c => c.type === type).map(c => c.proxy), [true, false, true, false]);
+    }
 });
 
 test('new backfill entries match the host filter format and earlier unfiltered reports survive its migration', async () => {

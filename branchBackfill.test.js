@@ -443,3 +443,61 @@ test('a versioned report from another character with the same chat filename prev
     assert.equal((await f.run(plan, ['A', 'B'])).total, 0);
     assert.deepEqual(f.saved, []);
 });
+
+test('a generated book that becomes shared can split again without changing an unchecked branch', async () => {
+    const f = fixture();
+    await f.run(await f.scan(), ['A']);
+    for (const child of ['B', 'C']) {
+        const originalName = f.bound('A');
+        const original = structuredClone(f.books[originalName]);
+        f.bind(child, originalName);
+        f.meta[child].STMemoryBooks = structuredClone(f.meta.A.STMemoryBooks);
+        f.chats.A.push({ mes: 'another message ' + child, name: 'Speaker', send_date: f.chats.A.length, swipe_id: 0 });
+        const plan = await f.scan();
+        assert.equal(plan.root.blocked, undefined);
+        assert.equal(plan.root.memories.length, 1);
+        const result = await f.run(plan, ['A']);
+        assert.equal(result.completed, 1);
+        assert.deepEqual(result.failed, []);
+        assert.notEqual(f.bound('A'), originalName);
+        assert.equal(f.bound(child), originalName);
+        assert.deepEqual(f.books[originalName], original);
+        assert.equal((await f.scan()).root.memories.length, 0);
+        const complete = await f.run(await f.scan(), [child]);
+        assert.deepEqual(complete.failed, []);
+        assert.ok(complete.completed > 0);
+        await f.open(child);
+        assert.notEqual(f.bound(child), originalName);
+        assert.deepEqual(f.books[originalName], original);
+        await f.open('A');
+    }
+});
+
+test('a closed owner finds only its verified replacement and never writes over an occupied name', async () => {
+    for (const manual of [false, true]) {
+        const f = fixture({ manual });
+        await f.run(await f.scan(), ['A']);
+        const originalName = f.bound('A');
+        const original = structuredClone(f.books[originalName]);
+        f.bind('B', originalName);
+        await f.open('C');
+        const plan = await f.scan();
+        const replacement = plan.branches.find(chat => chat.file === 'A').name;
+        assert.notEqual(replacement, originalName);
+        const occupied = { entries: { 0: memory('D', 0, 2) } };
+        f.books[replacement] = structuredClone(occupied);
+        assert.equal((await f.run(plan, ['A'])).completed, 0);
+        assert.equal((await f.scan()).branches.find(chat => chat.file === 'A').blocked, 'book');
+        assert.deepEqual(f.books[replacement], occupied);
+        await f.open('A');
+        assert.equal(f.bound('A'), originalName);
+        delete f.books[replacement];
+        await f.open('C');
+        assert.equal((await f.run(await f.scan(), ['A'])).completed, 1);
+        assert.equal(f.bound('A'), originalName);
+        await f.open('A');
+        assert.equal(f.bound('A'), replacement);
+        assert.equal(f.bound('B'), originalName);
+        assert.deepEqual(f.books[originalName], original);
+    }
+});

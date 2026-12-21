@@ -13,6 +13,17 @@ const checkpoints = entry => Object.keys(entry).filter(k => /^STMB_sp_.+_lastMsg
 const legacyCheckpoints = ['STMB_tracker_lastMsgId', 'STMB_score_lastMsgId'];
 const bookName = async (ref, file) => 'STMB Branch ' + (await prefix([{ mes: owner(ref, file) }], 0)).replace(':', '-').slice(0, 24);
 
+// A later fork may inherit this chat's own generated book. Derive exactly one
+// candidate from the current binding so a closed chat can find its pending split.
+// Never search for an unused number or adopt an unverified book with that name.
+export function nextBranchBookName(base, bound) {
+    if (bound === base) return base + ' (2)';
+    const match = bound.startsWith(base) && /^ \(([1-9]\d*)\)$/.exec(bound.slice(base.length));
+    if (!match) return base;
+    const next = Number(match[1]) + 1;
+    return Number.isSafeInteger(next) ? `${base} (${next})` : base;
+}
+
 /** Keep discovery and verification on the same message identity as rollback. */
 export function sharedMessageCount(left, right) {
     const keys = ['send_date', 'name', 'is_user', 'original_avatar', 'mes', 'swipe_id'];
@@ -394,18 +405,20 @@ export function createBranchCatchup(io) {
         const file = ref.fileName;
         const meta = io.meta();
         const bound = binding(meta, manual);
-        const generated = await bookName(ref, file);
+        const base = await bookName(ref, file);
+        const generated = nextBranchBookName(base, bound);
         const pending = io.names().includes(generated) ? await io.load(generated) : null;
         const state = pending?.[marker];
         // A formerly independent book may now be shared. Only a verified,
         // not-yet-attached backfill copy can supersede its own marked source.
         const split = state?.backfillSplit && state.owner === owner(ref, file) && state.manual === manual &&
             acceptsBinding(meta, bound, generated, manual, state.inherited);
-        const current = !split && bound && bound !== generated && io.names().includes(bound) ? await io.load(bound) : null;
-        const name = current?.[marker]?.owner === owner(ref, file) ? bound : generated;
-        const book = name === generated ? pending : current;
-        if (book?.[marker]?.owner !== owner(ref, file)) return;
-        await reconcileActiveBook(meta, bound, file, name, manual, book, name === generated);
+        const current = !split && bound && io.names().includes(bound) ? await io.load(bound) : null;
+        if (current?.[marker]?.owner === owner(ref, file)) {
+            await reconcileActiveBook(meta, bound, file, bound, manual, current, generated !== base);
+        } else if (state?.owner === owner(ref, file) && (generated === base || split)) {
+            await reconcileActiveBook(meta, bound, file, generated, manual, pending, true);
+        }
     }
 
     async function reconcileActiveBook(meta, bound, file, name, manual, book, generated) {

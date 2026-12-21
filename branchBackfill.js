@@ -3,7 +3,7 @@
 
 import {
     branchBookMarker, branchBookOwner, branchBookBinding, branchBookName, acceptsBranchBinding,
-    sharedMessageCount, inheritBranchBook, getReportCheckpointEnd, isCurrentReport,
+    sharedMessageCount, inheritBranchBook, getReportCheckpointEnd, isCurrentReport, nextBranchBookName,
 } from './branchCatchup.js';
 import { cloneLorebookForBranch, collectKnownBranchNames } from './branchLorebooks.js';
 import { fingerprintRollbackChatPrefix as prefix, fingerprintRollbackEntry as fingerprint,
@@ -233,7 +233,8 @@ export function createBranchBackfill(io) {
     async function prepareBook(chat, family, rows, manual) {
         const { ref, file, meta, messages } = chat;
         const bound = currentBook(chat, manual);
-        const generated = await branchBookName(ref, file);
+        const base = await branchBookName(ref, file);
+        const generated = nextBranchBookName(base, bound);
         const names = io.names();
         const attached = meta.STMemoryBooks?.branchCatchupAttachedBooks?.[manual ? 'manual' : 'chat'];
         if ((!bound && attached) || (bound && !names.includes(bound))) throw failure('book');
@@ -243,15 +244,16 @@ export function createBranchBackfill(io) {
         if (names.includes(generated)) {
             const pending = await readBook(generated, true);
             const state = pending[branchBookMarker];
-            if (state?.owner === branchBookOwner(ref, file) && state.manual === manual &&
+            if (state?.owner === branchBookOwner(ref, file) && state.manual === manual && (generated === base || state.backfillSplit) &&
                 acceptsBranchBinding(meta, bound, generated, manual, state.inherited)) {
                 return { name: generated, data: pending, exists: true };
             }
-            if (!bound || bound === generated) throw failure('book');
+            if (!bound) throw failure('book');
         }
         if (attached === generated && bound !== generated) throw failure('book');
         if (!bound) return { name: generated, data: { entries: {} }, exists: false };
         const data = await readBook(bound, true);
+        if (generated !== base && data[branchBookMarker]?.owner !== branchBookOwner(ref, file)) throw failure('book');
         const owner = bookOwner(data, ref);
         const users = bindingUsers(rows, bound);
         if (users.length === 1 && users[0] === file && (!owner || owner === file)) {
@@ -267,7 +269,7 @@ export function createBranchBackfill(io) {
             // The owner may already have attached its independent book before
             // an interrupted child's first save. Prove that exact relationship.
             const next = currentBook(parent, manual);
-            if (!next || next !== await branchBookName(ref, parent.file)) throw failure('book');
+            if (!next || next !== nextBranchBookName(await branchBookName(ref, parent.file), bound)) throw failure('book');
             const proof = (await readBook(next, true))[branchBookMarker];
             if (proof?.owner !== branchBookOwner(ref, parent.file) || proof.manual !== manual ||
                 proof.inherited !== bound || await prefix(parent.messages, proof.end) !== proof.hash) throw failure('book');
