@@ -122,6 +122,7 @@ import {
   readIntInput,
   clampInt,
   createStmbInFlightTask,
+  getStmbStopEpoch,
   stmbStopAllInFlight,
   getStmbInFlightCount,
   isStmbStopError,
@@ -1544,12 +1545,17 @@ async function maybePromptContextSettingForChatOpen() {
 async function handleChatChanged(chatId) {
   getMemoryReminderController().dismiss();
   progressChatLoaded();
-  await getBranchLorebookController().handleChatChanged(chatId);
+  const key = getStmbChatKey();
+  // A verified pending catch-up book already belongs to the child. Bind it
+  // before ordinary first-open copying can replace the inherited binding.
   try {
     await branchCatchup.attach(manualCatchup());
   } catch (error) {
     console.warn("STMemoryBooks: Branch catch-up binding failed", error);
   }
+  if (getStmbChatKey() !== key) return;
+  await getBranchLorebookController().handleChatChanged(chatId);
+  if (getStmbChatKey() !== key) return;
   console.log(
     translate(
       "STMemoryBooks: Chat changed - updating scene state",
@@ -1926,6 +1932,8 @@ async function handleSceneMemoryCommand(namedArgs, unnamedArgs) {
 
 async function handleStmbCatchupCommand(namedArgs) {
   if (guardPendingProgress()) return "";
+  const origin = getStmbChatKey();
+  const epoch = getStmbStopEpoch();
   try {
     if (isProcessingMemory) {
       toastr.info(
@@ -2044,6 +2052,7 @@ async function handleStmbCatchupCommand(namedArgs) {
       settings,
       chunks,
     );
+    if (origin !== getStmbChatKey() || epoch !== getStmbStopEpoch()) return "";
     if (interactiveBlocker) {
       toastr.error(
         interactiveBlocker,
@@ -2057,9 +2066,9 @@ async function handleStmbCatchupCommand(namedArgs) {
       translate("STMemoryBooks", "index.toast.title"),
     );
 
-    const origin = getStmbChatKey();
     const plan = String(namedArgs?.branches) === "true" ? await branchCatchup.prepare(manualCatchup()) : null;
     for (let i = 0; i < chunks.length; i++) {
+      if (origin !== getStmbChatKey() || epoch !== getStmbStopEpoch()) return "";
       const chunk = chunks[i];
       toastr.info(
         __st_t_tag`Creating catch-up memory ${i + 1}/${chunks.length}: messages ${chunk.start}-${chunk.end}`,
@@ -2067,7 +2076,7 @@ async function handleStmbCatchupCommand(namedArgs) {
       );
 
       const branchPlan = plan ? await plan(chunk.end) : null;
-      if (origin !== getStmbChatKey()) return "";
+      if (origin !== getStmbChatKey() || epoch !== getStmbStopEpoch()) return "";
       const success = await runSceneMemoryRange(chunk.start, chunk.end, {
         branchPlan,
         showSceneToast: false,
@@ -5845,7 +5854,7 @@ async function executeMemoryGeneration(
         : await addMemoryToLorebook(
             finalMemoryResult,
             lorebookValidation,
-            automaticGroupAddOptions,
+            { ...automaticGroupAddOptions, checkedSave: !!branchPlan },
           );
 
     if (!addResult.success) {
@@ -5854,7 +5863,7 @@ async function executeMemoryGeneration(
 
     if (branchPlan) {
       await branchCatchup.distribute(branchPlan, addResult.lorebookName,
-        lorebookValidation.data.entries[addResult.entryId], previousMemories);
+        lorebookValidation.data.entries[addResult.entryId], previousMemories, () => stmbTask.signal.aborted);
     }
 
     // Run side prompts that are enabled to run with memories
@@ -6547,6 +6556,7 @@ async function executeQueuedMemoryJob(job, jobContext) {
 
   await withLorebookWriteLanes(lorebookWriteLaneNames, async () => {
     const freshLorebook = await loadWorldInfo(lorebookName);
+    jobContext.throwIfCancelled();
     if (!freshLorebook?.entries) {
       throw new Error(`Lorebook "${lorebookName}" could not be loaded.`);
     }
@@ -6581,6 +6591,7 @@ async function executeQueuedMemoryJob(job, jobContext) {
             baseValidation,
             {
               ...automaticGroupAddOptions,
+              checkedSave: !!payload.branchPlan,
               autoHide: false,
               refreshEditor: getStmbChatKey(job.chatRef) === getStmbChatKey(),
               updateHighestMemoryProcessed: false,
@@ -6603,7 +6614,7 @@ async function executeQueuedMemoryJob(job, jobContext) {
   payload.retryMemoryResult = deepClone(job.result);
   if (payload.branchPlan) {
     await branchCatchup.distribute(payload.branchPlan, lorebookName, latestLorebookData.entries[addResult.entryId],
-      compiledScene.previousSummariesContext);
+      compiledScene.previousSummariesContext, () => jobContext.isCancelled());
   }
   const progressResult = await updateHighestMemoryProcessedForChatRef(job.chatRef, sceneData.sceneEnd, {
     jobId: job.id,
@@ -7095,6 +7106,8 @@ async function showConsolidationRecoveryPopup() {
 
 async function initiateMemoryCreation(selectedProfileIndex = null, branchPlan = null) {
   const reminderChatKey = getStmbChatKey();
+  const epoch = getStmbStopEpoch();
+  const interrupted = () => reminderChatKey !== getStmbChatKey() || epoch !== getStmbStopEpoch();
   if (guardPendingProgress()) return false;
   // Early validation checks (no flag set yet) - GROUP CHAT COMPATIBLE
   const context = getCurrentMemoryBooksContext();
@@ -7153,7 +7166,9 @@ async function initiateMemoryCreation(selectedProfileIndex = null, branchPlan = 
     }
 
     // All the validation and processing logic
+    if (interrupted()) return false;
     const sceneData = await getSceneData();
+    if (interrupted()) return false;
     if (!sceneData) {
       console.error("STMemoryBooks: No scene selected for memory initiation");
       const markers = getSceneMarkers() || {};
@@ -7174,6 +7189,7 @@ async function initiateMemoryCreation(selectedProfileIndex = null, branchPlan = 
     }
 
     const lorebookValidation = await validateLorebook();
+    if (interrupted()) return false;
     if (!lorebookValidation.valid) {
       if (!lorebookValidation.handled) {
         console.error(
@@ -7194,6 +7210,7 @@ async function initiateMemoryCreation(selectedProfileIndex = null, branchPlan = 
 
     const manualGroupLorebookValidation =
       await validateMultiCharacterLorebookBindingsForMemory(settings, context);
+    if (interrupted()) return false;
     if (!manualGroupLorebookValidation.valid) {
       toastr.error(manualGroupLorebookValidation.error, "STMemoryBooks");
       try {
@@ -7254,7 +7271,7 @@ async function initiateMemoryCreation(selectedProfileIndex = null, branchPlan = 
       isProcessingMemory = false;
       return false; // User cancelled
     }
-    if (guardPendingProgress(memoryOriginSnapshot.chatKey)) {
+    if (interrupted() || guardPendingProgress(memoryOriginSnapshot.chatKey)) {
       isProcessingMemory = false;
       return false;
     }
@@ -7279,7 +7296,7 @@ async function initiateMemoryCreation(selectedProfileIndex = null, branchPlan = 
       if (branchPlan) {
         job.payload.branchPlan = await branchCatchup.withPreviousMemories(branchPlan, job.payload.compiledScene.previousSummariesContext);
       }
-      if (guardPendingProgress(job.chatKey)) return false;
+      if (interrupted() || guardPendingProgress(job.chatKey)) return false;
       enqueueStmbJob(job);
       toastr.info(
         translate("Memory job queued.", "STMemoryBooks_Jobs_MemoryQueued"),

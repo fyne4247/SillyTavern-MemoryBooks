@@ -601,6 +601,9 @@ test('treats a book as child-owned only without parent-stamped entries', () => {
     } };
     assert.equal(isLorebookOwnedByChat(own, 'Child', 'Parent'), true);
     assert.equal(isLorebookOwnedByChat(sideOnly, 'Child', 'Parent'), true);
+    const unversioned = { entries: { 0: { STMB_sidePromptRegeneration: { version: 2, chatId: 'Child' } } } };
+    assert.equal(isLorebookOwnedByChat(unversioned, 'Child', 'Parent'), true);
+    assert.equal(isLorebookOwnedByChat(unversioned, 'Parent', 'Child'), false);
     assert.equal(isLorebookOwnedByChat(shared, 'Child', 'Parent'), false);
     assert.equal(isLorebookOwnedByChat(sharedSide, 'Child', 'Parent'), false);
     assert.equal(isLorebookOwnedByChat({ entries: {} }, 'Child', 'Parent'), false);

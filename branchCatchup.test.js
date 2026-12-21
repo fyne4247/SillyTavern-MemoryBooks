@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createBranchCatchup } from './branchCatchup.js';
 import { fingerprintRollbackEntry } from './memoryRollback.js';
+import { buildSidePromptRegenerationSnapshot } from './memoryRegeneration.js';
 
 function fixture(overrides = {}) {
     const fork = (base, n, length, label) => [...base.slice(0, n),
@@ -362,6 +363,100 @@ function withReportSnapshot(entry, priorContent = '') {
         },
     };
 }
+
+// Appending a version creates a new entry. The previous version stays in the
+// same book, so the real snapshot has priorContent but no priorEntryState.
+function appendedReport(end, sequence, prior = '') {
+    const entry = { ...report(end, sequence), uid: sequence, disable: false };
+    entry.STMB_sidePromptRegeneration = buildSidePromptRegenerationSnapshot({
+        templateKey: 'test', priorContent: prior, priorEntry: null, writtenEntry: entry,
+        compiledScene: { metadata: { sceneStart: end - 19, sceneEnd: end, chatId: 'C' } },
+    });
+    return entry;
+}
+
+test('real append snapshots advance only from an exact, verified previous version', async () => {
+    const f = fixture();
+    const plan = await f.api.prepare(false);
+    const first = appendedReport(19, 1);
+    await f.api.distribute(await plan(19), 'source', first);
+    const job = await plan(39);
+    for (const invalid of [appendedReport(39, 2, 'unverified'), appendedReport(39, 3, first.content)]) {
+        await f.api.distribute(job, 'source', invalid);
+    }
+    assert.equal(Object.keys((await f.open('A')).entries).length, 1);
+    await f.api.distribute(job, 'source', appendedReport(39, 2, first.content));
+    const versions = Object.values((await f.open('A')).entries);
+    assert.deepEqual(versions.map(v => [v.content, v.disable]), [['19', true], ['39', false]]);
+    assert.equal(versions[1].STMB_sidePromptRegeneration.priorEntryState, null);
+    assert.equal(versions[1].STMB_sidePromptRegeneration.chatId, 'A');
+});
+
+test('a memory-first split keeps verified append snapshots but rejects a later predecessor', async () => {
+    const f = fixture();
+    f.meta.C.world_info = f.meta.A.world_info = 'source';
+    const first = appendedReport(19, 1);
+    first.disable = true;
+    const second = appendedReport(39, 2, first.content);
+    const outOfOrder = appendedReport(19, 3, second.content);
+    f.books.source = { entries: { 1: first, 2: second, 3: outOfOrder } };
+    const plan = await f.api.prepare(false);
+    await f.api.distribute(await plan(59), 'source', memory(40, 59));
+    const book = await f.open('A');
+    assert.equal(book.entries[2]?.content, '39');
+    assert.equal(book.entries[3], undefined);
+});
+
+test('a cancelled run cannot copy after waiting for a destination write', async () => {
+    let cancelled = false;
+    const f = fixture({ lane: (_, work) => { cancelled = true; return work(); } });
+    const plan = await f.api.prepare(false);
+    await f.api.distribute(await plan(19), 'source', memory(0, 19), [], () => cancelled);
+    assert.deepEqual(f.books, {});
+});
+
+test('a destination with unsaved chat edits or a different live binding cannot receive queued writes', async () => {
+    for (const change of ['edit', 'rebind']) {
+        const f = fixture({
+            messages: () => !active ? f.chats.C :
+                change === 'edit' ? [{ mes: 'changed' }, ...f.chats.A.slice(1)] : f.chats.A,
+            meta: () => !active ? f.meta.C : change === 'rebind' ? other : f.meta.A,
+        });
+        const other = { world_info: 'different' };
+        let active = false;
+        f.meta.A.world_info = 'local';
+        const original = { entries: { 0: { ...memory(0, 19), uid: 0, STMB_chatId: 'A' } } };
+        f.books.local = structuredClone(original);
+        const plan = await f.api.prepare(false);
+        const job = await plan(39);
+        f.switchTo('A');
+        active = true;
+        await f.api.distribute(job, 'source', memory(20, 39));
+        assert.deepEqual(f.books.local, original);
+    }
+});
+
+test('a disk edit while preparing an inherited book prevents a stale write', async () => {
+    const f = fixture({ load: name => {
+        if (name === 'source') f.meta.A.world_info = 'different';
+        return f.books[name];
+    } });
+    f.meta.A.world_info = f.meta.C.world_info = 'source';
+    f.books.source = { entries: { 9: memory(0, 19) } };
+    const plan = await f.api.prepare(false);
+    await f.api.distribute(await plan(19), 'source', memory(0, 19));
+    assert.equal(Object.values(f.books).some(book => book.entries[0]?.STMB_chatId === 'A'), false);
+    assert.equal(f.meta.A.world_info, 'different');
+});
+
+test('an explicit side prompt target cannot be redirected into a branch primary book', async () => {
+    const f = fixture();
+    f.meta.A.STMemoryBooks = { sidePromptLorebookOverrides: { test: 'Other' } };
+    const plan = await f.api.prepare(false);
+    await f.api.distribute(await plan(19), 'source', report(19));
+    assert.equal(await f.open('A'), undefined);
+    assert.equal((await f.open('B')).entries[0].content, '19');
+});
 
 test('memory-first inheritance restores the latest shared report and leaves it eligible for side-prompt catch-up', async () => {
     const f = fixture();

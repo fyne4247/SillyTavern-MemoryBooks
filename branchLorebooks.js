@@ -214,7 +214,7 @@ export function cloneLorebookForBranch(data, { parentChatId, branchChatId, copyN
 }
 
 function getEntryChatIds(entry) {
-    return [entry?.STMB_chatId, entry?.STMB_sidePromptHistory?.chatId]
+    return [entry?.STMB_chatId, entry?.STMB_sidePromptHistory?.chatId, entry?.STMB_sidePromptRegeneration?.chatId]
         .map(value => String(value ?? '').trim())
         .filter(Boolean);
 }

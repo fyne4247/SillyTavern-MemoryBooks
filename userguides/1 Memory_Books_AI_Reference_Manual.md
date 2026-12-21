@@ -571,7 +571,7 @@ Omitting `branches` keeps catch-up in the current chat. Enabling it reads the ch
 
 The messages must match from the beginning through the end of the saved range, including speaker, text, timestamps and swipe identity. A greeting alone needs an explicit branch link. Imports with different timestamps or offsets may be skipped. If message 112 is the first difference, a 20-message interval shares the first 100 messages. The branch processes 101–120 itself. Message IDs in the commands start at zero.
 
-Open the destination chat to bind its new book and advance its memory boundary through contiguous ranges. A manually set boundary stays in place. Catch-up leaves overlapping memories, independently edited reports and books with uncertain ownership alone. A failed branch write does not undo the source result. Check a branch before resuming there. This option copies new catch-up results only. It does not backfill the unique continuation of another branch.
+Open the destination chat to bind its new book and advance its memory boundary through contiguous ranges. A manually set boundary stays in place. Catch-up leaves overlapping memories, independently edited reports and books with uncertain ownership alone. Side prompts with a separate target book stay in that book. A failed branch write does not undo the source result. Check a branch before resuming there. This option copies new catch-up results only. It does not backfill the unique continuation of another branch.
 
 ---
 

@@ -1189,7 +1189,8 @@ async function executeQueuedSidePromptJob(job, context) {
         );
     });
     if (payload.branchPlan) {
-        await distributeBranches(payload.branchPlan, lorebookName, saved.savedEntry, payload.promptParts?.prevSummaries);
+        await distributeBranches(payload.branchPlan, lorebookName, saved.savedEntry, payload.promptParts?.prevSummaries,
+            () => context.isCancelled());
     }
     context.setResult({ lorebookName, title: payload.unifiedTitle });
 }
@@ -2532,7 +2533,10 @@ export async function runSidePromptCatchup(rawArgs = '', options = {}) {
                 throwIfStmbStopped(runEpoch);
                 // Compiling and preparing read the open chat; drop this run if another chat was opened meanwhile.
                 if (!stillOriginChat()) break;
-                const branchPlan = plan ? await plan(compiled.metadata.sceneEnd, prepared.promptParts?.prevSummaries) : null;
+                // A custom target is independent of the primary branch books.
+                const primary = lore.source !== 'templateOverride' &&
+                    (lore.source !== 'chatOverride' || getSidePromptChatLorebookOverrides()[tpl.key] === '__memory__');
+                const branchPlan = plan && primary ? await plan(compiled.metadata.sceneEnd, prepared.promptParts?.prevSummaries) : null;
                 throwIfStmbStopped(runEpoch);
                 if (!stillOriginChat()) break;
                 const queuedJob = enqueueStmbJob(buildSidePromptJob({
