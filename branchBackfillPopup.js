@@ -207,7 +207,9 @@ export async function showBackfillPopup(engine, task, options) {
                 continue;
             }
             add(info, 'small', [chat.profile, chat.name, chat.source && tr('STMemoryBooks_Backfill_Copy', 'Separate copy')].filter(Boolean).join(' · '));
-            add(info, 'span', tr('STMemoryBooks_Backfill_Counts', 'Memories ({{memories}}) · Side prompt runs ({{reports}})', {
+            // Nothing to plan: say so instead of zero counts.
+            if (!workCount(chat)) add(info, 'span', tr('STMemoryBooks_Backfill_UpToDate', 'Memory Book is complete and up to date.'));
+            else add(info, 'span', tr('STMemoryBooks_Backfill_Counts', 'Memories ({{memories}}) · Side prompt runs ({{reports}})', {
                 memories: chat.memories.length, reports: chat.reports.length,
             }));
             if (chat.hidden || chat.protectedReports) {

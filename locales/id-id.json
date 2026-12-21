@@ -1327,6 +1327,7 @@
   "STMemoryBooks_Backfill_StopHelp": "Hentikan sekarang. Permintaan yang sedang berjalan dibatalkan; entri yang disimpan tetap dipertahankan dan Anda dapat melanjutkan dari daftar tugas.",
   "STMemoryBooks_Backfill_ResumeLater": "Tercantum sebagai dijeda di Tugas Buku Memori. Lanjutkan dari sana; entri yang disimpan tetap dipertahankan.",
   "STMemoryBooks_Backfill_NothingLeft": "Tidak ada lagi yang perlu dilengkapi.",
+  "STMemoryBooks_Backfill_UpToDate": "Buku Memori sudah lengkap dan terbaru.",
   "STMemoryBooks_Backfill_ResumeBlocked": "Beberapa chat dari pengisian yang dijeda ini tidak dapat diperiksa di sini. Pengisian tetap ada di Tugas Buku Memori.",
   "STMemoryBooks_Backfill_Result": "{{completed}} dari {{total}} disimpan · {{generated}} dibuat · {{shared}} digunakan kembali",
   "STMemoryBooks_Backfill_Resume": "Buka kembali obrolan dan jalankan lagi untuk melengkapi sisanya. Entri yang telah disimpan tetap dipertahankan.",

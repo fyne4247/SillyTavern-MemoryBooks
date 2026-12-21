@@ -432,6 +432,7 @@ export const localeData_en = {
     'STMemoryBooks_Backfill_StopHelp': 'Stop now. The current request is dropped; saved entries are kept and you can resume from the jobs list.',
     'STMemoryBooks_Backfill_ResumeLater': 'Listed in the Memory Books jobs as paused. Resume it there; saved entries are kept.',
     'STMemoryBooks_Backfill_NothingLeft': 'Nothing left to backfill.',
+    'STMemoryBooks_Backfill_UpToDate': 'Memory Book is complete and up to date.',
     'STMemoryBooks_Backfill_ResumeBlocked': 'Some chats of the paused backfill could not be checked here. It stays in the jobs list.',
     'STMemoryBooks_Backfill_Result': '{{completed}} of {{total}} saved · {{generated}} generated · {{shared}} reused',
     'STMemoryBooks_Backfill_Resume': 'Reopen the chat and run again to fill remaining gaps. Saved entries are kept.',

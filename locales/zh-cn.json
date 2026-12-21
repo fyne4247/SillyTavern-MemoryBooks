@@ -1327,6 +1327,7 @@
   "STMemoryBooks_Backfill_StopHelp": "立即停止。当前请求会被丢弃；已保存的条目会保留，可在任务列表中继续。",
   "STMemoryBooks_Backfill_ResumeLater": "已在记忆书任务中显示为已暂停。可在那里继续；已保存的条目会保留。",
   "STMemoryBooks_Backfill_NothingLeft": "没有需要回填的内容了。",
+  "STMemoryBooks_Backfill_UpToDate": "记忆书已完整且为最新。",
   "STMemoryBooks_Backfill_ResumeBlocked": "此已暂停回填中的部分聊天无法在此检查。它仍保留在记忆书任务中。",
   "STMemoryBooks_Backfill_Result": "已保存 {{completed}} 项，共 {{total}} 项 · 已生成 {{generated}} 项 · 已复用 {{shared}} 项",
   "STMemoryBooks_Backfill_Resume": "重新打开聊天并再次运行即可补全剩余内容。已保存的条目会保留。",
