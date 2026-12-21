@@ -64,6 +64,7 @@ import {
 import { autoCreateLorebook } from "./autocreate.js";
 import { createBranchCatchup } from "./branchCatchup.js";
 import { createBackfillRuntime } from "./branchBackfillRuntime.js";
+import { findStoredBookName } from "./storedLorebookLookup.js";
 import { backfillNotice, showBackfillPopup } from "./branchBackfillPopup.js";
 import { setBranchDistributor } from "./sidePrompts.js";
 import {
@@ -594,7 +595,7 @@ const branchIO = {
     const response = await fetch(path, {
       method: "POST", headers: getRequestHeaders(), body: JSON.stringify(body), signal,
     });
-    if (!response.ok) throw new Error(path + " " + response.status);
+    if (!response.ok) throw Object.assign(new Error(path + " " + response.status), { httpStatus: response.status });
     return response.json();
   },
 };
@@ -13482,19 +13483,7 @@ async function hasStoredChildRollbackBook(name, signal) {
     method: "POST", headers: getRequestHeaders(), cache: "no-store",
     body: "{}", signal,
   };
-  const listing = await fetch("/api/worldinfo/list", options);
-  if (listing.ok) {
-    const books = await listing.json();
-    if (!Array.isArray(books)) return null;
-    if (books.some(book => book?.file_id === name)) return true;
-    return books.every(book => typeof book?.file_id === "string") ? false : null;
-  }
-
-  // SillyTavern 1.14 lists filenames in settings instead of the world-info API.
-  if (listing.status !== 404 && listing.status !== 405) return null;
-  const settings = await fetch("/api/settings/get", options);
-  const names = settings.ok ? (await settings.json())?.world_names : null;
-  return Array.isArray(names) && names.every(item => typeof item === "string") ? names.includes(name) : null;
+  return findStoredBookName(path => fetch(path, options), storedName => storedName === name);
 }
 
 async function readStoredChildRollbackBook(name, { allowMissing = false } = {}) {

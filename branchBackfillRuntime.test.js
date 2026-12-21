@@ -12,6 +12,7 @@ import * as regeneration from './memoryRegeneration.js';
 import * as sets from './sidePromptSetDefaults.js';
 import { fingerprintRollbackEntry, matchesSidePromptSnapshot } from './memoryRollback.js';
 import { createBranchBackfill } from './branchBackfill.js';
+import { findStoredBookName } from './storedLorebookLookup.js';
 import { createBranchCatchup, branchBookName, isCurrentReport } from './branchCatchup.js';
 
 // Exercise the real compiler, prompt builders, history resolution, entry staging
@@ -41,7 +42,8 @@ function harness() {
         triggers: { onInterval: { visibleMessages: 2 } },
         settings: { saveAllVersions: true, lorebook: { entryKeywords: '{{char}}, {{user}}' } },
     }];
-    const task = { signal: new AbortController().signal, throwIfStopped() {} };
+    const taskController = new AbortController();
+    const task = { signal: taskController.signal, throwIfStopped: () => taskController.signal.throwIfAborted() };
     const calls = [];
     const saves = [];
     const cache = new Map();
@@ -71,7 +73,7 @@ function harness() {
         structuredClone, console: { log() {}, warn() {}, error() {}, debug() {} }, window: {}, newWorldInfoEntryTemplate: {},
         newWorldInfoEntryDefinition: { characterFilter: { default: [] } },
         ...profiles, ...history, ...regeneration, ...groups, ...sets, fingerprintRollbackEntry, matchesSidePromptSnapshot,
-        createBranchBackfill, name1: 'Active only', power_user: { personas: { locked: 'Branch user' } },
+        createBranchBackfill, findStoredBookName, name1: 'Active only', power_user: { personas: { locked: 'Branch user' } },
         chat: [{ mes: 'DO NOT READ', name: 'Active only' }], extension_settings: { STMemoryBooks: settings },
         worldInfoCache: cache, getStmbChatKey: ref => ref.fileName, isStmbQueueRestoring: () => false,
         hasPendingProgress: () => false, getActiveStmbJobsSnapshot: () => [], hasActiveStmbSidePromptLane: () => false,
@@ -108,7 +110,7 @@ function harness() {
     const engine = deps.createBackfillRuntime({ io, catchup: createBranchCatchup(io), task, settings, getPrompt: p => p.prompt });
     const scan = (mode = 'both') => engine.scan({ mode, interval: 2 });
     const run = (plan, files = ['A', 'B'], progress) => engine.run(plan, new Set(files), progress);
-    return { deps, settings, meta, copies, reports, books, cache, saves, calls, scan, run, io };
+    return { deps, settings, meta, copies, reports, books, cache, saves, calls, scan, run, io, taskController };
 }
 
 test('real staged memories and versioned reports use the right transcript and survive a JSON save and rescan', async () => {
@@ -334,4 +336,92 @@ test('do not expand the open chat’s variables in a selected regex or silently 
     opts.useRegex = false;
     assert.equal((await h.run(await h.scan(), ['A'])).completed, 4);
     assert.deepEqual(h.calls.filter(c => c.type === 'report').map(c => c.model), ['other', 'other']);
+});
+
+
+function storageListing(h, listing, settings) {
+    const originalPost = h.io.post;
+    const reads = [];
+    h.io.post = async (path, body, signal) => {
+        if (path === '/api/worldinfo/list' || path === '/api/settings/get') {
+            reads.push(path);
+            assert.equal(signal, h.taskController.signal);
+            return path === '/api/worldinfo/list' ? listing() : settings();
+        }
+        return originalPost(path, body, signal);
+    };
+    return reads;
+}
+
+const httpError = status => Object.assign(new Error(`HTTP ${status}`), { httpStatus: status });
+
+for (const status of [404, 405]) {
+    test(`legacy storage listing HTTP ${status} permits creating absent branch books`, async () => {
+        const h = harness();
+        const reads = storageListing(h, () => { throw httpError(status); },
+            () => ({ world_names: Object.keys(h.books) }));
+        const plan = await h.scan('memories');
+        assert.deepEqual(plan.branches.map(b => b.blocked), [undefined, undefined]);
+        assert.deepEqual((await h.run(plan)).failed, []);
+        assert.equal(Object.keys(h.books).length, 2);
+        assert.ok(reads.length >= 4);
+        assert.ok(reads.every((path, i) => path === (i % 2 === 0 ? '/api/worldinfo/list' : '/api/settings/get')));
+    });
+
+    for (const differentCase of [false, true]) {
+        test(`legacy HTTP ${status} detects an occupied destination ${differentCase ? 'in a different case' : 'by exact name'}`, async () => {
+            const h = harness();
+            const generated = await branchBookName(h.io.ref(), 'A');
+            storageListing(h, () => { throw httpError(status); }, () => ({
+                world_names: [differentCase ? generated.toUpperCase() : generated],
+            }));
+            const plan = await h.scan('memories');
+            const result = await h.run(plan, ['A']);
+            assert.deepEqual(result.failed, [{ file: 'A', reason: 'changed' }]);
+            assert.deepEqual(h.saves, []);
+            assert.deepEqual(h.calls, []);
+        });
+    }
+}
+
+test('legacy settings confirms a genuinely existing empty bound book by normalized name', async () => {
+    const h = harness();
+    h.meta.A.world_info = 'My Book';
+    h.books['My Book'] = { entries: {} };
+    storageListing(h, () => { throw httpError(404); }, () => ({ world_names: ['MY BOOK'] }));
+    const plan = await h.scan('memories');
+    assert.equal(plan.root.name, 'My Book');
+    assert.equal(plan.root.blocked, undefined);
+});
+
+for (const scenario of [
+    { name: 'malformed modern listing', list: () => ({}), fallback: false },
+    { name: 'invalid modern filename', list: () => [{ file_id: null }], fallback: false },
+    { name: 'HTTP 500', list: () => { throw httpError(500); }, fallback: false },
+    { name: 'request timeout', list: () => { throw new Error('Request timed out'); }, fallback: false },
+    { name: 'malformed legacy settings', list: () => { throw httpError(404); }, settings: () => ({}), fallback: true },
+    { name: 'invalid legacy filename', list: () => { throw httpError(405); }, settings: () => ({ world_names: [null] }), fallback: true },
+]) {
+    test(`storage lookup fails closed after ${scenario.name}`, async () => {
+        const h = harness();
+        const reads = storageListing(h, scenario.list, scenario.settings ?? (() => assert.fail('Unexpected fallback')));
+        const plan = await h.scan('memories');
+        const result = await h.run(plan);
+        assert.deepEqual(result.failed.map(item => item.reason), ['unavailable', 'unavailable']);
+        assert.equal(reads.includes('/api/settings/get'), scenario.fallback);
+        assert.deepEqual(h.saves, []);
+        assert.deepEqual(h.calls, []);
+    });
+}
+
+test('backfill abort during legacy storage lookup produces no writes', async () => {
+    const h = harness();
+    const reads = storageListing(h, () => { throw httpError(404); }, () => {
+        h.taskController.abort();
+        return { world_names: [] };
+    });
+    assert.equal((await h.run(await h.scan('memories'))).stopped, true);
+    assert.deepEqual(reads, ['/api/worldinfo/list', '/api/settings/get']);
+    assert.deepEqual(h.saves, []);
+    assert.deepEqual(h.calls, []);
 });

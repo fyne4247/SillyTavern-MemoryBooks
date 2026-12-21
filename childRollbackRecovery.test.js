@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import vm from 'node:vm';
 import { hasCompletedChildRollback } from './branchLorebooks.js';
+import { findStoredBookName } from './storedLorebookLookup.js';
 import {
     applyLorebookRollback, collectRollbackMemories, computeRollbackCheckpoint, fingerprintChildRollbackBook, fingerprintRollbackChatPrefix,
     getChildRollbackUnhideRanges, getRollbackChatPrefixIdentity, hasRollbackCanonicalEntries, orderLinkedRollbackWrites,
@@ -82,7 +83,7 @@ function harness({ renderError } = {}) {
                 return state.parentAvailable && names.every(name => !state.parentNames.includes(name));
             },
         }),
-        hasCompletedChildRollback,
+        hasCompletedChildRollback, findStoredBookName,
         memoryRollbackChains, childMemoryRollbackInFlight: new Set(), childRollbackIsolationWarnings: new Set(),
         getSceneMarkers: () => state.markers,
         waitForMemoryRollbackIdle: async () => { await state.beforeIdle?.(); return state.chat === 'child'; },
@@ -1903,3 +1904,18 @@ for (const when of ['during pre-save parent check', 'during canonical save']) {
         assert.equal(state.markers.autoRollbackForChild, undefined);
     });
 }
+
+
+test('legacy rollback storage lookup requires the exact filename', async () => {
+    const state = await openInterruptedBooks();
+    state.worldInfoListStatus = 404;
+    delete state.extraBooks.zother;
+    state.beforePresenceRead = url => url === '/api/settings/get'
+        ? { ok: true, json: async () => ({ world_names: ['book', 'ZOTHER'] }) } : undefined;
+    await state.run();
+    assert.deepEqual(state.writtenBooks, ['book']);
+    assert.ok(state.disk[receiptKey]);
+    assert.equal(state.extraBooks.zother, undefined);
+    assert.deepEqual(state.errors, ['STMemoryBooks_AutoRollback_LoadFailed']);
+    assert.deepEqual(state.commands, []);
+});

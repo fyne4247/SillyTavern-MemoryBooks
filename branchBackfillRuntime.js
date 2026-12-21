@@ -6,6 +6,7 @@ import { power_user } from '../../../power-user.js';
 import { worldInfoCache } from '../../../world-info.js';
 import { getRegexScripts } from '../../../extensions/regex/engine.js';
 import { createBranchBackfill } from './branchBackfill.js';
+import { findStoredBookName } from './storedLorebookLookup.js';
 import { compileScene } from './chatcompile.js';
 import { createMemory } from './stmemory.js';
 import { addMemoryToLorebook } from './addlore.js';
@@ -186,9 +187,21 @@ export function createBackfillRuntime({ io, catchup, task, settings, getPrompt }
         },
         async bookExists(name) {
             // A missing book and an existing empty book both return { entries: {} } from /get.
-            const books = await post('/api/worldinfo/list', {});
-            if (!Array.isArray(books)) reject('unavailable');
-            return books.some(book => book.file_id?.normalize().toLowerCase() === name.normalize().toLowerCase());
+            const normalizedName = name.normalize().toLowerCase();
+            const exists = await findStoredBookName(async path => {
+                check();
+                try {
+                    const data = await post(path, {});
+                    check();
+                    return { ok: true, json: async () => data };
+                } catch (error) {
+                    // Only transport errors with a confirmed HTTP status can select the legacy fallback.
+                    if (!Number.isInteger(error?.httpStatus)) throw error;
+                    return { ok: false, status: error.httpStatus };
+                }
+            }, storedName => storedName.normalize().toLowerCase() === normalizedName);
+            if (exists === null) reject('unavailable');
+            return exists;
         },
         busy(ref, name, titles = []) {
             const key = getStmbChatKey(ref);

@@ -21,6 +21,7 @@ import {
 } from './branchLorebooks.js';
 import { resolveManualGroupCharacterBindings, resolveManualLorebookForCharacter } from './characterMemoryBookLocks.js';
 import { fingerprintRegenerationValue } from './memoryRegeneration.js';
+import { findStoredBookName } from './storedLorebookLookup.js';
 import { createBranchCatchup, branchBookName } from './branchCatchup.js';
 import { fingerprintRollbackChatPrefix } from './memoryRollback.js';
 
@@ -2010,7 +2011,7 @@ function createBranchStorageFixture({
         + '\n({ loadStoredBranchChatRecord, canSaveBranchBindings, readBranchSourceBook, accessBranchRetryInTab });',
         {
             AbortController, clearTimeout, setTimeout, PROGRESS_TIMEOUT_MS: 15,
-            fingerprintRegenerationValue, getGroupChatMetadata,
+            fingerprintRegenerationValue, getGroupChatMetadata, findStoredBookName,
             getStringHash: (value, seed = 0) => createHash('sha256').update(`${seed}:${value}`).digest().readUIntBE(0, 6),
             get sessionStorage() { return getSessionStorage(); },
             getCurrentStmbChatRef: () => chatRef,
