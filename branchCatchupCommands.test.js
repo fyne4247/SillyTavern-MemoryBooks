@@ -63,3 +63,28 @@ test('a rejected memory save never publishes the staged book or returns a succes
     assert.match(result.error, /500/);
     assert.equal(cache.size, 0);
 });
+
+
+test('chat changes attach catch-up books before copying and stop after a switch during attachment', async () => {
+    for (const switchDuringAttach of [false, true]) {
+        let chatKey = 'child';
+        const calls = [];
+        const handleChatChanged = vm.runInNewContext(`
+            ${between('async function attachBranchCatchup(', '  console.log(\n    translate(\n      "STMemoryBooks: Chat changed')}
+            }
+            handleChatChanged;`, {
+            getMemoryReminderController: () => ({ dismiss() {} }),
+            progressChatLoaded() {}, getStmbChatKey: () => chatKey, manualCatchup: () => false,
+            branchCatchup: { attach: async () => {
+                calls.push('attach');
+                await Promise.resolve();
+                if (switchDuringAttach) chatKey = 'other';
+            } },
+            getBranchLorebookController: () => ({ handleChatChanged: async id => calls.push(`copy:${id}`) }),
+            console: { warn: message => assert.fail(message) },
+        });
+        await handleChatChanged('child');
+        assert.deepEqual(calls, switchDuringAttach ? ['attach'] : ['attach', 'copy:child']);
+    }
+    assert.match(source, /beforeRetry: attachBranchCatchup/);
+});

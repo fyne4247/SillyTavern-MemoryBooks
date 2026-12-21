@@ -274,15 +274,21 @@ function hasPendingChildRollbackPlan(data, chatId) {
     return receipt?.version === 1 && receipt.chatId === chatId && Object.hasOwn(receipt, 'rollbackPlan');
 }
 
+function hasChildRollbackRecoveryEvidence(data, chatId, chatKey) {
+    const completed = data?.STMB_completedChildRollback;
+    return hasPendingChildRollbackPlan(data, chatId)
+        || (completed?.childChatId === chatId && completed.chatKey === chatKey);
+}
+
 function getSelectedPrimary(snapshot) {
     return snapshot.manualModeEnabled
         ? snapshot.lockedLorebookName || snapshot.manualLorebook
         : snapshot.chatBoundLorebook;
 }
 
-function getBranchSelectionSignature(snapshot) {
+function getBranchSelectionSignature(snapshot, { includeRollback = true } = {}) {
     return JSON.stringify([
-        snapshot.mainChat, snapshot.copyEnabled, snapshot.autoRollbackEnabled,
+        snapshot.mainChat, snapshot.copyEnabled, includeRollback ? snapshot.autoRollbackEnabled : null,
         snapshot.manualModeEnabled, snapshot.isGroupChat, snapshot.isNarratorMode,
         snapshot.chatBoundLorebook, snapshot.manualLorebook, snapshot.lockedLorebookName,
         snapshot.lockedCharacterBindingKeys, snapshot.manualCharacterLorebooks,
@@ -459,7 +465,7 @@ export function createBranchLorebookController(dependencies) {
         };
     }
 
-    async function saveFailureState(previous, current, bindings, error, partialMappings, persist) {
+    async function saveFailureState(previous, current, bindings, error, partialMappings) {
         if (!isActiveChat(current)) return false;
         const chatMetadata = deps.getChatMetadata?.() || {};
         clearActiveBranchLorebookBindings(chatMetadata, bindings);
@@ -472,7 +478,7 @@ export function createBranchLorebookController(dependencies) {
             retryBindings: cloneValue(bindings),
         });
         try {
-            if (persist) await deps.saveMetadata?.();
+            await deps.saveMetadata?.();
         } catch (saveError) {
             deps.logger?.error?.('STMemoryBooks: Failed to persist cleared branch bindings:', saveError);
         }
@@ -644,7 +650,7 @@ export function createBranchLorebookController(dependencies) {
             deps.accessBranchRetryInTab?.('forget', chatKey);
             return false;
         }
-        const selection = getBranchSelectionSignature(current);
+        const selection = getBranchSelectionSignature(current, { includeRollback: false });
         const local = branchRetries.get(chatKey);
         const matchesLocal = local?.includes(selection);
         if (local && !matchesLocal) branchRetries.delete(chatKey);
@@ -691,10 +697,10 @@ export function createBranchLorebookController(dependencies) {
             const live = captureBranchSelection(current.chatId);
             // A replacement stays provisional until the normal checks and save succeed.
             if (missingPrimary && (!resolvedPrimary || resolvedPrimary === missingPrimary
-                || getBranchSelectionSignature(live) !== getBranchSelectionSignature(current))) return;
+                || getBranchSelectionSignature(live, { includeRollback: false })
+                    !== getBranchSelectionSignature(current, { includeRollback: false }))) return;
             const livePrimary = getSelectedPrimary(live);
             if (live.mainChat !== current.mainChat || live.copyEnabled !== current.copyEnabled
-                || live.autoRollbackEnabled !== current.autoRollbackEnabled
                 || live.manualModeEnabled !== current.manualModeEnabled
                 || live.isGroupChat !== current.isGroupChat || live.isNarratorMode !== current.isNarratorMode
                 || JSON.stringify(live.branchMarker) !== JSON.stringify(current.branchMarker)) return;
@@ -703,20 +709,21 @@ export function createBranchLorebookController(dependencies) {
                 && String(resolvedPrimary || '').trim() !== livePrimary) return;
 
             // The live selection may be cleared when retryBindings supplies the book to restore.
-            const initialSelection = getBranchSelectionSignature(live);
+            // The rollback toggle does not change the book selection or the copy operation.
+            const initialSelection = getBranchSelectionSignature(live, { includeRollback: false });
             let expectedSelection = initialSelection;
             const stillSameSelection = () => {
                 assertActiveChat(current);
                 return deps.getChatMetadata?.() === metadata
-                    && getBranchSelectionSignature(captureBranchSelection(current.chatId)) === expectedSelection;
+                    && getBranchSelectionSignature(captureBranchSelection(current.chatId), { includeRollback: false }) === expectedSelection;
             };
             const expectUpdatedSelection = () => {
-                expectedSelection = getBranchSelectionSignature(captureBranchSelection(current.chatId));
+                expectedSelection = getBranchSelectionSignature(captureBranchSelection(current.chatId), { includeRollback: false });
             };
             const rememberBranchRetry = () => {
                 deferred = true;
                 // A reopen can reload either the original disk state or a later local selection.
-                branchRetries.set(chatKey, [initialSelection, getBranchSelectionSignature(captureBranchSelection())]);
+                branchRetries.set(chatKey, [initialSelection, getBranchSelectionSignature(captureBranchSelection(), { includeRollback: false })]);
             };
             const deferBranch = error => {
                 rememberBranchRetry();
@@ -763,7 +770,7 @@ export function createBranchLorebookController(dependencies) {
             }
 
             const refuseCopyWithPendingRollback = data => {
-                if (!hasPendingChildRollbackPlan(data, current.chatId)
+                if (!hasChildRollbackRecoveryEvidence(data, current.chatId, chatKey)
                     || hasCompletedChildRollback(metadata, current.chatId)) return false;
                 warnedRollbackRefusals.set(chatKey, getOwnershipBindingSignature(current.mainChat, bindings));
                 notify('warning', translate(
@@ -936,6 +943,17 @@ export function createBranchLorebookController(dependencies) {
                     deferBranch(new Error('The saved branch Memory Book copies could not be confirmed.'));
                     return;
                 }
+                // A source can change while a destination is being verified. Do not
+                // bind a copy whose source no longer matches the one it was cloned from.
+                recheckingSource = true;
+                for (const [name, sourceData] of sourceDataByName) {
+                    const fresh = await deps.loadWorldInfo(name, sourceData);
+                    if (!stillSameSelection()) return;
+                    if (!fresh || fingerprintRegenerationValue(fresh) !== fingerprintRegenerationValue(sourceData)) {
+                        deferBranch(new Error(`The source Memory Book "${name}" changed while confirming its copy.`));
+                        return;
+                    }
+                }
                 recheckingSource = false;
                 if (!groupMatchesStorage()) return;
                 if (!await saveCopyBindings(metadata, current, {
@@ -987,12 +1005,8 @@ export function createBranchLorebookController(dependencies) {
                     return;
                 }
                 deps.logger?.error?.('STMemoryBooks: Failed to copy branch Memory Books:', error);
-                const persistFailure = await verifyGroupForSave();
-                if (!stillSameSelection()) return;
-                const failureSaved = await saveFailureState(previous, current, bindings, error, mappings, persistFailure);
-                if (!persistFailure && isActiveChat(current) && deps.getChatMetadata?.() === metadata) {
-                    rememberBranchRetry();
-                }
+                if (!await verifyGroupForSave() || !stillSameSelection()) return;
+                const failureSaved = await saveFailureState(previous, current, bindings, error, mappings);
                 if (!failureSaved) notify('warning', createActiveChatChangedError().message);
             }
         } catch (error) {
@@ -1032,9 +1046,9 @@ export function createBranchLorebookController(dependencies) {
             .filter(name => name && !activeNames.has(name));
     }
 
-    function isSameBranchSelection(current, metadata) {
+    function isSameBranchSelection(current, metadata, options) {
         return isActiveChat(current) && deps.getChatMetadata?.() === metadata
-            && getBranchSelectionSignature(captureBranchSelection()) === getBranchSelectionSignature(current);
+            && getBranchSelectionSignature(captureBranchSelection(), options) === getBranchSelectionSignature(current, options);
     }
 
     async function canContinueWithOmittedCopies(current, metadata, omittedCopies) {
@@ -1053,7 +1067,7 @@ export function createBranchLorebookController(dependencies) {
                 ));
                 return false;
             }
-            if (hasPendingChildRollbackPlan(data, current.chatId)) {
+            if (hasChildRollbackRecoveryEvidence(data, current.chatId, deps.getChatKey?.() || current.chatId)) {
                 notify('warning', translate(
                     'This branch has an unfinished Memory Book rollback. Restore its original Memory Book bindings to resume recovery.',
                     'STMemoryBooks_BranchCopyRestoreRollbackBindings',
@@ -1071,7 +1085,11 @@ export function createBranchLorebookController(dependencies) {
             if (previousSnapshot.mainChat && canRetryBranch(previousSnapshot)) {
                 const initial = previousSnapshot;
                 const metadata = deps.getChatMetadata?.();
-                return controller.handleChatChanged(initial.chatId).then(async result => {
+                return Promise.resolve().then(async () => {
+                    if (!isActiveChat(initial) || deps.getChatMetadata?.() !== metadata) return;
+                    await deps.beforeRetry?.();
+                    if (!isActiveChat(initial) || deps.getChatMetadata?.() !== metadata) return;
+                    const result = await controller.handleChatChanged(initial.chatId);
                     // An early count refresh can finish while the picker is open.
                     // A verified copy and normal CHAT_CHANGED already refresh their counts.
                     if (isActiveChat(initial) && deps.getChatMetadata?.() === metadata) {
@@ -1145,7 +1163,7 @@ export function createBranchLorebookController(dependencies) {
             } else if ((autoRollbackChild && !alreadyCopied && !alreadySkipped) || shouldCopy) {
                 missingPrimary = await processBranch(previous || current, current);
             }
-            if (missingPrimary && isSameBranchSelection(current, metadata)) {
+            if (missingPrimary && isSameBranchSelection(current, metadata, { includeRollback: false })) {
                 await processBranch(previous || current, current, { missingPrimary });
             }
             const refreshed = capture();

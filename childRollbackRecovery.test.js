@@ -40,7 +40,7 @@ function harness({ renderError } = {}) {
         extraBooks: { 'Stale Chat Book': { entries: { 1: { uid: 1, start: 10, end: 12 } } } },
         get markers() { return this.metadata.STMemoryBooks; },
         set markers(markers) { this.metadata.STMemoryBooks = markers; },
-        metadataSaves: [], progressInvalidations: 0, uiRefreshes: [],
+        metadataSaves: [], progressInvalidations: 0, uiRefreshes: [], activeLanes: [],
         disk: { entries: { 1: { uid: 1, start: 10, end: 12 }, 2: { uid: 2, start: 33, end: 44 } } },
     };
     const memoryRollbackChains = new Map();
@@ -112,11 +112,13 @@ function harness({ renderError } = {}) {
         },
         fingerprintChildRollbackBook, fingerprintRollbackChatPrefix, getRollbackChatPrefixIdentity, hasRollbackCanonicalEntries,
         getLorebookDataFingerprint: JSON.stringify, getChildRollbackUnhideRanges,
-        withStmbWriteLane: async (_identity, task) => {
+        withStmbWriteLane: async (identity, task) => {
             firstReadInLane = true;
+            state.activeLanes.push(identity.name);
             try {
                 return await task();
             } finally {
+                state.activeLanes.pop();
                 firstReadInLane = false;
             }
         },
@@ -1011,7 +1013,7 @@ test('a saved edit during the final parent lookup stops checkpoint and unhide', 
     assert.match(state.errors[0], /STMemoryBooks_AutoRollback_Conflict/);
 });
 
-test('a dependent edit during the canonical parent lookup is caught by compensation', async () => {
+test('a dependent edit during the canonical parent lookup blocks the canonical save', async () => {
     const state = linkedBooks('book');
     const canonical = structuredClone(state.disk);
     const dependentEdit = { ...structuredClone(state.extraBooks.zcompanion), externalChange: true };
@@ -1021,7 +1023,7 @@ test('a dependent edit during the canonical parent lookup is caught by compensat
         state.extraBooks.zcompanion = dependentEdit;
     };
     await state.run();
-    assert.deepEqual(state.writtenBooks, ['zcompanion', 'book', 'book']);
+    assert.deepEqual(state.writtenBooks, ['zcompanion']);
     assert.deepEqual(state.disk, canonical);
     assert.deepEqual(state.extraBooks.zcompanion, dependentEdit);
     assert.deepEqual(state.commands, []);
@@ -1800,3 +1802,104 @@ test('completion recovery refreshes the boundary and popup after clearing a lost
     assert.deepEqual(reopened.writtenBooks, []);
     assert.deepEqual(reopened.commands, []);
 });
+
+
+test('canonical deletion keeps the dependent write lane through the save', async () => {
+    const state = linkedBooks('book');
+    let checked = false;
+    state.beforeBookWrite = (name, data) => {
+        if (name !== 'book' || !data[receiptKey]) return;
+        assert.deepEqual(state.activeLanes, ['book', 'zcompanion']);
+        checked = true;
+    };
+    await state.run();
+    assert.equal(checked, true);
+    assert.deepEqual(state.errors, []);
+    assert.deepEqual(state.activeLanes, []);
+});
+
+for (const change of ['deleted file', 'restored entry', 'unconfirmed deletion']) {
+    test(`dependent compensation handles ${change} during link recovery`, async () => {
+        const state = linkedBooks('book');
+        state.extraBooks.zcompanion.entries[2].content = 'Character memory';
+        const originalCanonical = structuredClone(state.disk);
+        const originalDependent = structuredClone(state.extraBooks.zcompanion);
+        let failReadback = true;
+        let dependentReads = 0;
+        state.beforeStoredRead = name => {
+            if (name === 'book' && failReadback && state.writtenBooks.length === 2) {
+                failReadback = false;
+                return { ok: false, status: 500 };
+            }
+            if (name === 'zcompanion' && state.writtenBooks.length === 4 && ++dependentReads === 2
+                && change === 'restored entry') {
+                state.disk = structuredClone(originalCanonical);
+                state.cache.set('book', structuredClone(originalCanonical));
+            }
+        };
+        state.beforeBookWrite = (name, data) => {
+            if (name !== 'zcompanion' || data[receiptKey] || state.writtenBooks.length !== 3) return;
+            assert.deepEqual(state.activeLanes, ['book', 'zcompanion']);
+            if (change === 'restored entry') state.disk.entries = {};
+            else state.disk = undefined;
+        };
+        if (change === 'unconfirmed deletion') {
+            state.beforePresenceRead = () => ({ ok: false, status: 503 });
+        }
+        await state.run();
+        assert.deepEqual(state.commands, []);
+        if (change === 'deleted file') {
+            assert.equal(state.disk, undefined);
+            delete originalDependent.entries[2].STMB_canonicalLorebook;
+            delete originalDependent.entries[2].STMB_canonicalEntryUid;
+            assert.deepEqual(state.writtenBooks, ['zcompanion', 'book', 'book', 'zcompanion', 'zcompanion']);
+        } else {
+            assert.deepEqual(state.disk, change === 'restored entry' ? originalCanonical : undefined);
+            assert.deepEqual(state.writtenBooks, ['zcompanion', 'book', 'book', 'zcompanion']);
+        }
+        assert.deepEqual(state.extraBooks.zcompanion, originalDependent);
+        assert.match(state.errors[0], /STMemoryBooks_AutoRollback_CompensationFailed/);
+    });
+}
+
+for (const when of ['during pre-save parent check', 'during canonical save']) {
+    test(`resumed rollback rechecks applied dependents ${when}`, async () => {
+        const state = linkedBooks('book');
+        const canonical = structuredClone(state.disk);
+        const dependent = structuredClone(state.extraBooks.zcompanion);
+        state.beforeBookWrite = name => name === 'book' ? 500 : undefined;
+        state.beforeStoredRead = name => {
+            if (name === 'book' && state.writtenBooks.includes(name)) return { ok: false, status: 500 };
+        };
+        await state.run();
+        assert.deepEqual(state.writtenBooks, ['zcompanion', 'book']);
+        assert.ok(state.extraBooks.zcompanion[receiptKey]);
+        assert.deepEqual(state.disk, canonical);
+        state.beforeStoredRead = undefined;
+        state.beforeBookWrite = undefined;
+        state.errors = [];
+        let changed = false;
+        const restoreDependent = () => {
+            changed = true;
+            state.extraBooks.zcompanion = structuredClone(dependent);
+        };
+        if (when === 'during pre-save parent check') {
+            state.beforeParentCheck = () => {
+                if (!changed && state.activeLanes.includes('book')) restoreDependent();
+            };
+        } else {
+            state.beforeBookWrite = (name, data) => {
+                if (!changed && name === 'book' && data[receiptKey]) restoreDependent();
+            };
+        }
+        await state.run();
+        assert.equal(changed, true);
+        assert.deepEqual(state.disk, canonical);
+        assert.deepEqual(state.extraBooks.zcompanion, dependent);
+        assert.deepEqual(state.writtenBooks, when === 'during pre-save parent check'
+            ? ['zcompanion', 'book'] : ['zcompanion', 'book', 'book', 'book']);
+        assert.deepEqual(state.commands, []);
+        assert.match(state.errors[0], /STMemoryBooks_AutoRollback_Conflict/);
+        assert.equal(state.markers.autoRollbackForChild, undefined);
+    });
+}
