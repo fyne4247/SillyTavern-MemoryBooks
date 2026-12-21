@@ -12,11 +12,11 @@ import * as queuePolicy from './stmbJobQueuePolicy.js';
 import { getSourceTierForTarget, getSummaryTierLabel, getSummaryTypeKey } from './summaryTiers.js';
 
 /** A jobs module with an in-memory localforage, owning the saved queue like the only open tab. */
-function jobsHarness(saved, { localStorage, logger = console, now = Date.now } = {}) {
+function jobsHarness(saved, { localStorage, logger = console, now = Date.now, ownsQueue = true } = {}) {
     const source = readFileSync(new URL('./stmbJobs.js', import.meta.url), 'utf8')
         .replace(/^import[\s\S]*?;\r?\n/gm, '').replace(/^export /gm, '');
     const deps = {
-        ...compaction, ...lanePolicy, ...retryPolicy, ...queuePolicy,
+        ...compaction, ...lanePolicy, ...retryPolicy, ...queuePolicy, ownsQueue,
         POPUP_RESULT: { CUSTOM1: 1001 }, structuredClone, console: logger, setTimeout, clearTimeout, AbortController, DOMException,
         Date: class extends Date { static now() { return now(); } },
         escapeHtml: String, tr: (_, fallback, args) => fallback.replace('{{count}}', args?.count),
@@ -43,7 +43,7 @@ function jobsHarness(saved, { localStorage, logger = console, now = Date.now } =
     };
     return vm.runInNewContext(`(function () { ${source}
         jobsEnabled = true;
-        queueOwner = true;
+        queueOwner = ownsQueue;
         const store = () => jobStores.get(getStmbChatKey());
         const click = dataset => handlePanelClick({ target: { closest: () => ({ dataset }) } });
         const render = () => {
@@ -55,7 +55,7 @@ function jobsHarness(saved, { localStorage, logger = console, now = Date.now } =
             jobsUiInitialized = false;
             return { html: jobsRows.innerHTML, actions: jobsActions.innerHTML, summary: jobsSummary.textContent };
         };
-        return { autoCompactOutput, queueRequest, getStmbModuleSettings, render, hasActiveStmbJobs, cancelAllStmbJobs, startQueuePersistence, enqueueStmbJob, registerStmbJobExecutor, restorePersistedQueue, persistQueueNow, store, click,
+        return { autoCompactOutput, queueRequest, getStmbModuleSettings, render, hasActiveStmbJobs, cancelActiveStmbJob, cancelAllStmbJobs, startQueuePersistence, enqueueStmbJob, registerStmbJobExecutor, restorePersistedQueue, persistQueueNow, store, click,
             hasActiveStmbSidePromptLane, didStmbLaneComplete, cancelStmbJobsForChat, getStmbJobCancelCount, getJobGroupKey, cloneJobForView, getStmbChatKey, checkQueueOwnership,
             setRestored: value => { queueRestored = value; } };
     })()`, deps);
@@ -211,8 +211,6 @@ test('a tab that loses the saved queue to another tab stops the runs that tab re
     assert.equal(JSON.stringify(saved.get('STMemoryBooks_jobQueue')), savedBefore);
 });
 
-const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
-
 test('a lane emptied because its runs moved to another tab does not count as a finished run', async () => {
     const localStorage = sharedLocalStorage();
     const api = jobsHarness(new Map(), { localStorage });
@@ -229,9 +227,8 @@ test('a lane emptied because its runs moved to another tab does not count as a f
     assert.equal(api.store().recentHistory[0].state, 'completed');
     api.enqueueStmbJob(tracker('Assess', '10-19'));
     await flush();
-    await sleep(5);
     // An interval check starts waiting on the busy lane.
-    const since = Date.now();
+    const didComplete = api.didStmbLaneComplete(chatKey, 'Book', 'Assess');
     api.persistQueueNow();
     await flush();
     // Another tab takes the queue over; the running run moves there and empties the lane here.
@@ -239,7 +236,53 @@ test('a lane emptied because its runs moved to another tab does not count as a f
     api.checkQueueOwnership();
     await flush();
     assert.equal(api.hasActiveStmbSidePromptLane(chatKey, 'Book', 'Assess'), false);
-    assert.equal(api.didStmbLaneComplete(chatKey, 'Book', 'Assess', since), false);
+    assert.equal(didComplete(), false);
+});
+
+test('a transfer after the first run finishes drops the old tab wait but the receiving tab can observe its own completion', async () => {
+    const saved = new Map();
+    const localStorage = sharedLocalStorage();
+    let now = 1730000000000;
+    const old = jobsHarness(saved, { localStorage, now: () => now });
+    await old.restorePersistedQueue();
+    old.checkQueueOwnership();
+    let finishOld;
+    old.registerStmbJobExecutor('sidePrompt', (job, context) => new Promise(resolve => {
+        finishOld = resolve;
+        context.signal.addEventListener('abort', resolve);
+    }));
+    const key = old.getStmbChatKey();
+    old.enqueueStmbJob(tracker('Assess', '0-9'));
+    old.enqueueStmbJob(tracker('Assess', '10-19'));
+    const didOldComplete = old.didStmbLaneComplete(key, 'Book', 'Assess');
+    finishOld();
+    await flush();
+    assert.equal(didOldComplete(), true);
+    assert.equal(old.hasActiveStmbSidePromptLane(key, 'Book', 'Assess'), true);
+    await old.persistQueueNow();
+
+    now += 151000;
+    const next = jobsHarness(saved, { localStorage, now: () => now, ownsQueue: false });
+    let finishNext;
+    next.registerStmbJobExecutor('sidePrompt', job => new Promise(resolve => {
+        assert.equal(job.detail, 'Messages 10-19');
+        finishNext = resolve;
+    }));
+    next.checkQueueOwnership();
+    await flush();
+    assert.equal(next.hasActiveStmbSidePromptLane(key, 'Book', 'Assess'), true);
+    const didNextComplete = next.didStmbLaneComplete(key, 'Book', 'Assess');
+    old.checkQueueOwnership();
+    await flush();
+    assert.equal(old.hasActiveStmbSidePromptLane(key, 'Book', 'Assess'), false);
+    assert.equal(didOldComplete(), false);
+    assert.equal(didNextComplete(), false);
+    finishNext();
+    await flush();
+    assert.equal(didNextComplete(), true);
+    assert.equal(didOldComplete(), false);
+    assert.deepEqual(Array.from(old.store().recentHistory, job => job.initialDetail), ['Messages 0-9']);
+    assert.deepEqual(Array.from(next.store().recentHistory, job => job.initialDetail), ['Messages 10-19']);
 });
 
 test('a run that wakes after another tab took the queue over stops before saving, without waiting for the heartbeat', async () => {
@@ -267,8 +310,8 @@ test('a run that wakes after another tab took the queue over stops before saving
     assert.equal(api.store().runningJobs.length + api.store().recentHistory.length, 0);
 });
 
-test('a run that finishes, or is found already saved, after a check began waiting counts as finished', async () => {
-    const api = jobsHarness(new Map());
+test('a run that finishes, or is found already saved, in the same millisecond as a wait counts as finished', async () => {
+    const api = jobsHarness(new Map(), { now: () => 1730000000000 });
     await api.restorePersistedQueue();
     let finish;
     api.registerStmbJobExecutor('sidePrompt', (job, context) => new Promise(resolve => {
@@ -281,14 +324,57 @@ test('a run that finishes, or is found already saved, after a check began waitin
     for (const range of ['0-9', '10-19']) {
         api.enqueueStmbJob(tracker('Assess', range));
         await flush();
-        await sleep(5);
-        const since = Date.now();
-        await sleep(5);
+        const didComplete = api.didStmbLaneComplete(chatKey, 'Book', 'Assess');
+        assert.equal(didComplete(), false);
         finish();
         await flush();
-        assert.equal(api.didStmbLaneComplete(chatKey, 'Book', 'Assess', since), true, range);
+        assert.equal(didComplete(), true, range);
     }
     assert.deepEqual(Array.from(api.store().recentHistory, job => job.state), ['skipped', 'completed']);
+});
+
+test('a lane completion check survives history trimming and dismissal', async () => {
+    const api = jobsHarness(new Map());
+    await api.restorePersistedQueue();
+    api.registerStmbJobExecutor('sidePrompt', async () => {});
+    const key = api.getStmbChatKey();
+    const didComplete = api.didStmbLaneComplete(key, 'Book', 'Assess');
+    api.enqueueStmbJob(tracker('Assess', '0-9'));
+    await flush();
+    for (let index = 0; index < 26; index++) {
+        api.enqueueStmbJob(tracker('Plot', `${index}-${index}`));
+        await flush();
+    }
+    assert.equal(api.store().recentHistory.some(job => job.title === 'Assess'), false);
+    assert.equal(didComplete(), true);
+    api.click({ action: 'dismiss-terminal' });
+    assert.equal(api.store().recentHistory.length, 0);
+    assert.equal(didComplete(), true);
+});
+
+test('canceling a lane after an earlier success invalidates only that lane completion check', async () => {
+    const api = jobsHarness(new Map(), { now: () => 1730000000000 });
+    await api.restorePersistedQueue();
+    const finish = new Map();
+    api.registerStmbJobExecutor('sidePrompt', (job, context) => new Promise(resolve => {
+        finish.set(`${job.title} ${job.detail}`, resolve);
+        context.signal.addEventListener('abort', resolve);
+    }));
+    const key = api.getStmbChatKey();
+    api.enqueueStmbJob(tracker('Assess', '0-9'));
+    const canceled = api.enqueueStmbJob(tracker('Assess', '10-19'));
+    api.enqueueStmbJob(tracker('Plot', '0-9'));
+    const didAssessComplete = api.didStmbLaneComplete(key, 'Book', 'Assess');
+    const didPlotComplete = api.didStmbLaneComplete(key, 'Book', 'Plot');
+    finish.get('Assess Messages 0-9')();
+    await flush();
+    assert.equal(didAssessComplete(), true);
+    assert.equal(api.cancelActiveStmbJob(key, canceled.id), true);
+    finish.get('Plot Messages 0-9')();
+    await flush();
+    assert.equal(api.hasActiveStmbSidePromptLane(key, 'Book', 'Assess'), false);
+    assert.equal(didAssessComplete(), false);
+    assert.equal(didPlotComplete(), true);
 });
 
 test('Stop and a rollback of one chat change the cancel count that interval checks compare', async () => {
@@ -297,11 +383,11 @@ test('Stop and a rollback of one chat change the cancel count that interval chec
     const chatKey = api.getStmbChatKey();
     const before = api.getStmbJobCancelCount(chatKey);
     const otherBefore = api.getStmbJobCancelCount('other-chat');
-    api.cancelStmbJobsForChat(chatKey, 'memory-auto-rollback');
+    assert.equal(api.cancelStmbJobsForChat(chatKey, 'memory-auto-rollback'), 0);
     const afterRollback = api.getStmbJobCancelCount(chatKey);
     assert.notEqual(afterRollback, before);
     assert.equal(api.getStmbJobCancelCount('other-chat'), otherBefore);
-    api.cancelAllStmbJobs();
+    assert.equal(api.cancelAllStmbJobs(), 0);
     assert.notEqual(api.getStmbJobCancelCount(chatKey), afterRollback);
     assert.notEqual(api.getStmbJobCancelCount('other-chat'), otherBefore);
 });

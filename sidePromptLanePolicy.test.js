@@ -121,19 +121,30 @@ test('selectStartableJobs accepts no busy lanes from other chats', () => {
     assert.deepEqual(picked.map(item => item.id), ['a']);
 });
 
-test('interval waits move to resuming only once their lane is no longer active', () => {
+test('interval waits drain only once their lane is no longer active', () => {
     const waits = createIntervalLaneWaits();
     const active = new Set(['a', 'b']);
-    waits.wait('ka', { id: 'a' });
+    const first = { id: 'a', epoch: 0, cancelCount: 0, didComplete: () => true };
+    waits.wait('ka', first);
     waits.wait('kb', { id: 'b' });
-    waits.wait('ka', { id: 'a' });
+    waits.wait('ka', { ...first, didComplete: () => false });
     assert.equal(waits.size, 2);
     assert.deepEqual(waits.takeDrained(lane => active.has(lane.id)), []);
     active.delete('a');
-    assert.deepEqual(waits.takeDrained(lane => active.has(lane.id)).map(([key]) => key), ['ka']);
+    assert.deepEqual(waits.takeDrained(lane => active.has(lane.id)), [['ka', first]]);
     assert.equal(waits.size, 1);
-    assert.equal(waits.isResuming('ka'), true);
-    assert.equal(waits.isResuming('kb'), false);
-    waits.done('ka');
-    assert.equal(waits.isResuming('ka'), false);
+    assert.deepEqual(waits.takeDrained(lane => active.has(lane.id)), []);
+});
+
+test('a new wait after rollback or Stop replaces an obsolete wait on the same lane', () => {
+    const waits = createIntervalLaneWaits();
+    const initial = { epoch: 0, cancelCount: 0 };
+    const rolledBack = { epoch: 0, cancelCount: 1 };
+    const stopped = { epoch: 1, cancelCount: 1 };
+    waits.wait('key', initial);
+    waits.wait('key', rolledBack);
+    assert.deepEqual(waits.takeDrained(() => false), [['key', rolledBack]]);
+    waits.wait('key', rolledBack);
+    waits.wait('key', stopped);
+    assert.deepEqual(waits.takeDrained(() => false), [['key', stopped]]);
 });
