@@ -1310,6 +1310,7 @@
   "STMemoryBooks_Backfill_Stopped": "補完を停止しました。",
   "STMemoryBooks_Backfill_Paused": "補完を一時停止しました。メモリーブックのジョブ一覧から再開できます。",
   "STMemoryBooks_Backfill_SomeFailed": "一部のチャットを補完できませんでした。",
+  "STMemoryBooks_Backfill_FailedAt": "失敗した箇所: {{job}}",
   "STMemoryBooks_Backfill_JobMemory": "メモリ",
   "STMemoryBooks_Backfill_PausedProgress": "{{total}}件中{{done}}件を保存",
   "STMemoryBooks_Backfill_PausedFailed": "失敗したチャット（{{count}}件）は再開時に再試行されます。",

@@ -233,6 +233,8 @@ test('respect paused, externally targeted or modified reports, and skip generati
     h.settings.moduleSettings.tokenWarningThreshold = 1;
     const restricted = await h.run(await h.scan());
     assert.deepEqual(restricted.failed.map(b => b.reason), ['threshold', 'threshold']);
+    // A coded failure adds no detail beyond its notice.
+    assert.deepEqual(restricted.errors.map(e => e.detail), ['', '']);
     assert.equal(h.calls.length, 0);
     h.settings.moduleSettings.tokenWarningThreshold = 30000;
     assert.equal((await h.run(await h.scan('sideprompts'))).completed, 2);

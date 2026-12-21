@@ -1310,6 +1310,7 @@
   "STMemoryBooks_Backfill_Stopped": "채우기를 중지했습니다.",
   "STMemoryBooks_Backfill_Paused": "채우기를 일시 중지했습니다. 메모리 북 작업 목록에서 재개하세요.",
   "STMemoryBooks_Backfill_SomeFailed": "일부 채팅을 채우지 못했습니다.",
+  "STMemoryBooks_Backfill_FailedAt": "실패 위치: {{job}}",
   "STMemoryBooks_Backfill_JobMemory": "메모리",
   "STMemoryBooks_Backfill_PausedProgress": "{{total}}건 중 {{done}}건 저장",
   "STMemoryBooks_Backfill_PausedFailed": "실패한 채팅 {{count}}개는 재개할 때 다시 시도합니다.",

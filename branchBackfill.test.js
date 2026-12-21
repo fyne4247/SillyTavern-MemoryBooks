@@ -243,6 +243,12 @@ test('a failed save stops only its own branch and the next scan fills only remai
     const result = await f.run(await f.scan());
     assert.deepEqual(result.failed.map(b => b.file), ['B']);
     assert.equal(result.completed, 7);
+    // The real error and the job it hit are kept for the popup and console.
+    assert.equal(result.errors.length, 1);
+    assert.equal(result.errors[0].file, 'B');
+    assert.equal(result.errors[0].detail, 'write failed');
+    assert.equal(result.errors[0].job.kind, 'memory');
+    assert.equal(result.errors[0].job.file, 'B');
     fail = false;
     f.calls.length = 0;
     const next = await f.run(await f.scan());

@@ -1310,6 +1310,7 @@
   "STMemoryBooks_Backfill_Stopped": "Заполнение остановлено.",
   "STMemoryBooks_Backfill_Paused": "Заполнение приостановлено. Продолжите его в списке Задач Книг Памяти.",
   "STMemoryBooks_Backfill_SomeFailed": "Не удалось заполнить некоторые чаты.",
+  "STMemoryBooks_Backfill_FailedAt": "Ошибка на: {{job}}",
   "STMemoryBooks_Backfill_JobMemory": "Запись памяти",
   "STMemoryBooks_Backfill_PausedProgress": "Сохранено {{done}} из {{total}}",
   "STMemoryBooks_Backfill_PausedFailed": "Чаты с ошибками ({{count}}) будут повторены при продолжении.",

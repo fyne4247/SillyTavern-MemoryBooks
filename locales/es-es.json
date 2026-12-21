@@ -1315,6 +1315,7 @@
   "STMemoryBooks_Backfill_Stopped": "Se detuvo el proceso.",
   "STMemoryBooks_Backfill_Paused": "Proceso en pausa. Reanúdalo desde la lista de Trabajos de Libros de Memoria.",
   "STMemoryBooks_Backfill_SomeFailed": "No se pudieron completar algunos chats.",
+  "STMemoryBooks_Backfill_FailedAt": "Falló en: {{job}}",
   "STMemoryBooks_Backfill_JobMemory": "Memoria",
   "STMemoryBooks_Backfill_PausedProgress": "Se guardaron {{done}} de {{total}}",
   "STMemoryBooks_Backfill_PausedFailed": "Los chats que fallaron ({{count}}) se vuelven a intentar al reanudar.",

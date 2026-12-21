@@ -1309,6 +1309,7 @@
   "STMemoryBooks_Backfill_Stopped": "Opération arrêtée.",
   "STMemoryBooks_Backfill_Paused": "Opération en pause. Reprenez-la depuis la liste des Tâches Memory Book.",
   "STMemoryBooks_Backfill_SomeFailed": "Certaines discussions n’ont pas pu être complétées.",
+  "STMemoryBooks_Backfill_FailedAt": "Échec à : {{job}}",
   "STMemoryBooks_Backfill_JobMemory": "Mémoire",
   "STMemoryBooks_Backfill_PausedProgress": "{{done}} sur {{total}} enregistrés",
   "STMemoryBooks_Backfill_PausedFailed": "Les discussions en échec ({{count}}) seront réessayées à la reprise.",

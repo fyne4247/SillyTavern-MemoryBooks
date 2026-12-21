@@ -430,7 +430,7 @@ export function createBranchBackfill(io) {
         for (const chat of included) {
             if (chat.split && !chat.memories.length && !chat.reports.length) jobs.push({ chat, op: { kind: 'split' } });
         }
-        const result = { total: jobs.length, completed: 0, generated: 0, shared: 0, failed: [], stopped: false, paused: false };
+        const result = { total: jobs.length, completed: 0, generated: 0, shared: 0, failed: [], errors: [], stopped: false, paused: false };
         const view = ({ chat, op }) => ({ file: chat.file, kind: op.kind, start: op.start, end: op.end, title: op.recipe?.title || '' });
         control.onJobs?.(jobs.map(view));
         let lastEnd;
@@ -471,6 +471,12 @@ export function createBranchBackfill(io) {
                     guard(plan.root, plan.manual);
                     chat.failed = true;
                     result.failed.push({ file: chat.file, reason: error.backfillReason || 'unavailable' });
+                    // What failed and why, for the popup and the console. A coded failure's message is only its code.
+                    const message = String(error?.message || '');
+                    result.errors.push({
+                        file: chat.file, job: view({ chat, op }), error,
+                        detail: message && message !== error?.backfillReason ? message : '',
+                    });
                 }
             }
         } catch (error) {

@@ -324,6 +324,7 @@
   "STMemoryBooks_Backfill_Stopped": "Preenchimento interrompido.",
   "STMemoryBooks_Backfill_Paused": "Preenchimento pausado. Retome-o na lista de Tarefas dos Livros de Memória.",
   "STMemoryBooks_Backfill_SomeFailed": "Não foi possível completar algumas conversas.",
+  "STMemoryBooks_Backfill_FailedAt": "Falhou em: {{job}}",
   "STMemoryBooks_Backfill_JobMemory": "Memória",
   "STMemoryBooks_Backfill_PausedProgress": "{{done}} de {{total}} salvos",
   "STMemoryBooks_Backfill_PausedFailed": "As conversas que falharam ({{count}}) são tentadas de novo ao retomar.",

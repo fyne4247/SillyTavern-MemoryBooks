@@ -302,7 +302,15 @@ export async function showBackfillPopup(engine, task, options) {
                 { ...result, completed: base + result.completed, total: base + result.total });
             if (result.paused) add(details, 'p', backfillNotice('paused'));
             else if (result.stopped) add(details, 'p', backfillNotice(result.reason));
-            for (const item of result.failed) add(details, 'p', item.file + ' · ' + backfillNotice(item.reason));
+            for (const item of result.failed) {
+                const line = add(details, 'p', item.file + ' · ' + backfillNotice(item.reason));
+                const error = result.errors?.find(entry => entry.file === item.file);
+                if (!error) continue;
+                console.warn('STMemoryBooks: Branch backfill failed at ' + jobText(error.job), error.error);
+                const detail = error.detail.length > 400 ? error.detail.slice(0, 400) + '…' : error.detail;
+                add(line, 'small', tr('STMemoryBooks_Backfill_FailedAt', 'Failed at: {{job}}', { job: jobText(error.job) }) +
+                    (detail ? ' · ' + detail : ''), 'stmb-backfill-error');
+            }
         } catch (error) {
             status.textContent = backfillNotice(error.backfillReason);
             result = { completed: 0, total: 0, failed: [], stopped: true, reason: error.backfillReason || 'stopped' };

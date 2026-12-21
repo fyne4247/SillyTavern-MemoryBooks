@@ -1310,6 +1310,7 @@
   "STMemoryBooks_Backfill_Stopped": "Pengisian dihentikan.",
   "STMemoryBooks_Backfill_Paused": "Pengisian dijeda. Lanjutkan dari daftar Tugas Buku Memori.",
   "STMemoryBooks_Backfill_SomeFailed": "Beberapa obrolan tidak dapat dilengkapi.",
+  "STMemoryBooks_Backfill_FailedAt": "Gagal pada: {{job}}",
   "STMemoryBooks_Backfill_JobMemory": "Memori",
   "STMemoryBooks_Backfill_PausedProgress": "{{done}} dari {{total}} disimpan",
   "STMemoryBooks_Backfill_PausedFailed": "Obrolan yang gagal ({{count}}) dicoba lagi saat dilanjutkan.",

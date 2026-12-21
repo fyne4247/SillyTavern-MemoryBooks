@@ -417,6 +417,7 @@ export const localeData_en = {
     'STMemoryBooks_Backfill_Stopped': 'Backfill stopped.',
     'STMemoryBooks_Backfill_Paused': 'Backfill paused. Resume it from the Memory Books jobs list.',
     'STMemoryBooks_Backfill_SomeFailed': 'Some chats could not be backfilled.',
+    'STMemoryBooks_Backfill_FailedAt': 'Failed at: {{job}}',
     'STMemoryBooks_Backfill_JobMemory': 'Memory',
     'STMemoryBooks_Backfill_PausedProgress': '{{done}} of {{total}} saved',
     'STMemoryBooks_Backfill_PausedFailed': 'Chats that failed ({{count}}) are tried again on resume.',

@@ -1086,3 +1086,9 @@ th > .stmb-sort-button { background: none; border: 0; padding: 0; text-align: in
     opacity: 1;
     color: var(--warning, #e5534b);
 }
+
+.stmb-backfill-error {
+    display: block;
+    margin-top: 0.2em;
+    opacity: 0.85;
+}

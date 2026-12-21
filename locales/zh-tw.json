@@ -1310,6 +1310,7 @@
   "STMemoryBooks_Backfill_Stopped": "回填已停止。",
   "STMemoryBooks_Backfill_Paused": "回填已暫停。可在記憶書任務列表中繼續。",
   "STMemoryBooks_Backfill_SomeFailed": "部分聊天無法回填。",
+  "STMemoryBooks_Backfill_FailedAt": "失敗位置：{{job}}",
   "STMemoryBooks_Backfill_JobMemory": "記憶",
   "STMemoryBooks_Backfill_PausedProgress": "已儲存 {{done}} 項，共 {{total}} 項",
   "STMemoryBooks_Backfill_PausedFailed": "失敗的聊天（{{count}}）會在繼續時重試。",
