@@ -501,3 +501,24 @@ test('a closed owner finds only its verified replacement and never writes over a
         assert.deepEqual(f.books[originalName], original);
     }
 });
+
+test('a paused run stops between jobs, lists its jobs first, and a rescan finishes the rest', async () => {
+    const f = fixture();
+    const plan = await f.scan('both');
+    let listed = [];
+    let seen = 0;
+    const result = await createBranchBackfill(f.io).run(plan, new Set(plan.branches.map(b => b.file)), () => { seen++; }, {
+        paused: () => seen >= 2,
+        onJobs: jobs => { listed = jobs; },
+    });
+    assert.equal(result.paused, true);
+    assert.equal(result.stopped, false);
+    assert.equal(result.completed, 2);
+    assert.equal(listed.length, result.total);
+    assert.ok(listed.every(job => typeof job.file === 'string' && ['memory', 'report', 'split'].includes(job.kind)));
+    const rest = await f.run(await f.scan('both'));
+    assert.deepEqual(rest.failed, []);
+    assert.equal(rest.paused, false);
+    assert.equal(result.completed + rest.completed, result.total);
+    assert.equal((await f.run(await f.scan('both'))).total, 0);
+});

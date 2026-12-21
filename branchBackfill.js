@@ -421,7 +421,8 @@ export function createBranchBackfill(io) {
         });
     }
 
-    async function run(plan, selected, progress = () => {}) {
+    // control.paused() stops between jobs; control.onJobs gets the ordered job list before the first one.
+    async function run(plan, selected, progress = () => {}, control = {}) {
         const included = plan.branches.filter(chat => !chat.blocked && selected.has(chat.file));
         const jobs = included.flatMap(chat => [...chat.memories, ...chat.reports].map(op => ({ chat, op })));
         jobs.sort((a, b) => a.op.end - b.op.end || Number(a.op.kind === 'report') - Number(b.op.kind === 'report'));
@@ -429,14 +430,21 @@ export function createBranchBackfill(io) {
         for (const chat of included) {
             if (chat.split && !chat.memories.length && !chat.reports.length) jobs.push({ chat, op: { kind: 'split' } });
         }
-        const result = { total: jobs.length, completed: 0, generated: 0, shared: 0, failed: [], stopped: false };
+        const result = { total: jobs.length, completed: 0, generated: 0, shared: 0, failed: [], stopped: false, paused: false };
+        const view = ({ chat, op }) => ({ file: chat.file, kind: op.kind, start: op.start, end: op.end, title: op.recipe?.title || '' });
+        control.onJobs?.(jobs.map(view));
         let lastEnd;
         let reuse = [];
         try {
-            for (const { chat, op } of jobs) {
+            for (const [index, { chat, op }] of jobs.entries()) {
                 if (chat.failed) continue;
+                if (control.paused?.()) {
+                    result.paused = true;
+                    break;
+                }
                 guard(plan.root, plan.manual);
-                progress({ ...result, file: chat.file, op: { kind: op.kind, start: op.start, end: op.end } });
+                const job = view({ chat, op });
+                progress({ ...result, index, file: chat.file, op: job });
                 try {
                     if (op.kind === 'split') {
                         await commit(plan, chat, { data: structuredClone(chat.data) }, chat.sharedEnd);

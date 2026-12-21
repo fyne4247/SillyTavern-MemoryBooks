@@ -65,7 +65,8 @@ import { autoCreateLorebook } from "./autocreate.js";
 import { createBranchCatchup } from "./branchCatchup.js";
 import { createBackfillRuntime } from "./branchBackfillRuntime.js";
 import { findStoredBookName } from "./storedLorebookLookup.js";
-import { backfillNotice, showBackfillPopup } from "./branchBackfillPopup.js";
+import { backfillNotice, renderPausedBackfillRow, showBackfillPopup } from "./branchBackfillPopup.js";
+import { BACKFILL_RESUME_KEY, clearPausedBackfill, getPausedBackfill, readPausedBackfills } from "./branchBackfillResume.js";
 import { setBranchDistributor } from "./sidePrompts.js";
 import {
   createBranchLorebookController, getGroupChatMetadata, hasCompletedChildRollback,
@@ -282,6 +283,8 @@ import {
   subscribeToStmbJobs,
   updateHighestMemoryProcessedForChatRef,
   withStmbWriteLane,
+  registerStmbJobsExtraRows,
+  refreshStmbJobsUi,
 } from "./stmbJobs.js";
 import {
   ROLLBACK_SCOPE_AFFECTED,
@@ -609,8 +612,12 @@ async function handleBranchBackfill(args = {}) {
     return "";
   }
   const settings = initializeSettings();
-  const interval = Number(args.interval ?? settings.moduleSettings.autoSummaryInterval ?? 50);
-  const mode = String(args.mode ?? "both").trim().toLowerCase();
+  // With no settings given, pick up this character's paused backfill (also when the jobs list is hidden).
+  const current = getCurrentStmbChatRef();
+  const resume = args.resume || (args.interval == null && args.mode == null && current?.type === "character"
+    ? getPausedBackfill(current.avatarUrl) : null);
+  const interval = Number(resume?.interval ?? args.interval ?? settings.moduleSettings.autoSummaryInterval ?? 50);
+  const mode = String(resume?.mode ?? args.mode ?? "both").trim().toLowerCase();
   if (!["both", "memories", "sideprompts"].includes(mode)) {
     toastr.warning(tr("STMemoryBooks_Backfill_Mode", "Use both, memories or sideprompts."), "STMemoryBooks");
     return "";
@@ -622,9 +629,12 @@ async function handleBranchBackfill(args = {}) {
   const task = createStmbInFlightTask("BranchBackfill");
   const run = async () => {
     const engine = createBackfillRuntime({ io: branchIO, catchup: branchCatchup, task, settings, getPrompt: getEffectivePromptAsync });
-    await showBackfillPopup(engine, task, { interval, mode });
+    await showBackfillPopup(engine, task, {
+      interval, mode, resume, ref: getCurrentStmbChatRef(), onRecord: refreshStmbJobsUi,
+    });
   };
   backfillActive = true;
+  refreshStmbJobsUi();
   try {
     const locks = globalThis.navigator?.locks;
     if (locks) {
@@ -636,8 +646,48 @@ async function handleBranchBackfill(args = {}) {
   } finally {
     task.finish();
     backfillActive = false;
+    refreshStmbJobsUi();
   }
   return "";
+}
+
+// Paused branch backfills stay in the jobs list, in every chat, until they finish or are discarded.
+function pausedBackfillRows() {
+  const ref = getCurrentStmbChatRef();
+  return Object.values(readPausedBackfills()).map(record => ({
+    html: renderPausedBackfillRow(record, {
+      canResume: ref?.type === "character" && ref.avatarUrl === record.avatarUrl,
+      active: backfillActive,
+    }),
+  }));
+}
+
+function handlePausedBackfillAction(action, target) {
+  let avatarUrl = "";
+  try { avatarUrl = decodeURIComponent(target.dataset.avatar || ""); } catch { return; }
+  const record = getPausedBackfill(avatarUrl);
+  if (!record || backfillActive) return;
+  if (action === "backfill-discard") {
+    clearPausedBackfill(avatarUrl);
+    refreshStmbJobsUi();
+  } else if (action === "backfill-resume") {
+    const ref = getCurrentStmbChatRef();
+    if (ref?.type !== "character" || ref.avatarUrl !== avatarUrl) {
+      toastr.info(tr("STMemoryBooks_Backfill_OpenToResume", "Open a chat with {{name}} to resume.",
+        { name: record.characterName || record.origin }), "STMemoryBooks");
+      return;
+    }
+    handleBranchBackfill({ resume: record });
+  }
+}
+
+function initPausedBackfillRows() {
+  registerStmbJobsExtraRows(pausedBackfillRows, handlePausedBackfillAction);
+  eventSource.on(event_types.CHAT_CHANGED, refreshStmbJobsUi);
+  // Another tab may pause, finish or discard one.
+  window.addEventListener("storage", event => {
+    if (event.key === BACKFILL_RESUME_KEY || event.key === null) refreshStmbJobsUi();
+  });
 }
 
 function branchArgument() {
@@ -15748,6 +15798,7 @@ async function init() {
   // Side prompt jobs saved before a reload are resumed as soon as the queue starts.
   ensureSidePromptJobExecutorRegistered();
   subscribeToStmbJobs(handleStmbJobStateChanged);
+  initPausedBackfillRows();
   initStmbJobsIfTopInfoBarEnabled();
 
   // Preload side prompt names cache for autocomplete

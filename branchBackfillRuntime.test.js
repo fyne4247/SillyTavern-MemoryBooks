@@ -303,7 +303,8 @@ test('a lane paused after preview cannot start, and progress never carries the p
     const progress = [];
     const result = await h.run(plan, ['A'], event => progress.push(event));
     assert.deepEqual(result.failed, [{ file: 'A', reason: 'busy' }]);
-    assert.deepEqual(progress[0].op, { kind: 'memory', start: 0, end: 1 });
+    // Only the side prompt's display title is added, never its recipe, profile or prompt.
+    assert.deepEqual(progress[0].op, { file: 'A', kind: 'memory', start: 0, end: 1, title: '' });
     assert.equal(h.saves.length, 0);
     assert.equal(h.calls.length, 0);
 });

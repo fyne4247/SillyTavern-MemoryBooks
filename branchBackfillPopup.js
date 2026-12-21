@@ -4,6 +4,7 @@
 import { Popup, POPUP_TYPE, POPUP_RESULT } from '../../../popup.js';
 import { tr } from './i18nHelpers.js';
 import { markStmbPopup } from './utils.js';
+import { clearPausedBackfill, recordBackfillRun } from './branchBackfillResume.js';
 
 export function backfillNotice(reason) {
     switch (reason) {
@@ -15,6 +16,8 @@ export function backfillNotice(reason) {
         case 'threshold': return tr('STMemoryBooks_Backfill_Threshold', 'Prompt too long. Reduce the interval or context.');
         case 'interval': return tr('STMemoryBooks_SidePromptCatchup_BadInterval', 'interval must be a whole number of 1 or more.');
         case 'stopped': return tr('STMemoryBooks_Backfill_Stopped', 'Backfill stopped.');
+        case 'paused': return tr('STMemoryBooks_Backfill_Paused', 'Backfill paused. Resume it from the Memory Books jobs list.');
+        case 'failed': return tr('STMemoryBooks_Backfill_SomeFailed', 'Some chats could not be backfilled.');
         default: return tr('STMemoryBooks_Backfill_Error', 'Could not read, generate or save. Check the connection and try again.');
     }
 }
@@ -32,6 +35,59 @@ function button(parent, label, action) {
     element.type = 'button';
     element.addEventListener('click', action);
     return element;
+}
+
+function escapeHtml(value) {
+    return String(value ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]);
+}
+
+function modeLabel(mode) {
+    if (mode === 'memories') return tr('STMemoryBooks_Backfill_Memories', 'Memories only');
+    if (mode === 'sideprompts') return tr('STMemoryBooks_SidePrompts', 'Side Prompts');
+    return tr('STMemoryBooks_Backfill_Both', 'Memories and side prompts');
+}
+
+/** What one backfill job does, for the status line and the timeline. */
+export function backfillJobLabel(job) {
+    if (job.kind === 'memory') return tr('STMemoryBooks_Backfill_JobMemory', 'Memory');
+    if (job.kind === 'split') return tr('STMemoryBooks_Backfill_Copy', 'Separate copy');
+    return job.title || tr('STMemoryBooks_SidePrompts', 'Side Prompts');
+}
+
+function jobText(job) {
+    const range = job.kind === 'split' ? '' : ' · ' + job.start + '–' + job.end;
+    return backfillJobLabel(job) + ' · ' + job.file + range;
+}
+
+/** The jobs panel row for a paused backfill. canResume: the open chat belongs to its character. */
+export function renderPausedBackfillRow(record, { canResume, active }) {
+    const avatar = escapeHtml(encodeURIComponent(record.avatarUrl));
+    const progress = tr('STMemoryBooks_Backfill_PausedProgress', '{{done}} of {{total}} saved', { done: record.done, total: record.total });
+    const notes = [];
+    if (record.reason !== 'paused') notes.push(backfillNotice(record.reason));
+    if (record.failed) notes.push(tr('STMemoryBooks_Backfill_PausedFailed', 'Chats that failed ({{count}}) are tried again on resume.', { count: record.failed }));
+    if (!canResume) notes.push(tr('STMemoryBooks_Backfill_OpenToResume', 'Open a chat with {{name}} to resume.', { name: record.characterName || record.origin }));
+    const resumeLabel = escapeHtml(tr('STMemoryBooks_Jobs_Resume', 'Resume'));
+    const discardLabel = escapeHtml(tr('STMemoryBooks_Backfill_Discard', 'Discard'));
+    const discardHelp = escapeHtml(tr('STMemoryBooks_Backfill_DiscardHelp', 'Remove this paused backfill. Saved entries are kept.'));
+    return `
+        <div class="stmb-jobs-row stmb-jobs-tone-awaiting">
+            <div class="stmb-jobs-row-main">
+                <div class="stmb-jobs-row-header">
+                    <span class="stmb-jobs-row-icon"></span>
+                    <strong>${escapeHtml(tr('STMemoryBooks_Backfill_Title', 'Branch backfill'))}</strong>
+                    <span class="stmb-jobs-row-status">${escapeHtml(tr('STMemoryBooks_Jobs_Held', 'Paused'))}</span>
+                </div>
+                <div class="stmb-jobs-row-detail">${escapeHtml(progress)}</div>
+                <div class="stmb-jobs-row-meta">${escapeHtml([record.characterName, modeLabel(record.mode),
+                    record.mode === 'sideprompts' ? '' : tr('STMemoryBooks_Backfill_Interval', 'Messages per memory') + ': ' + record.interval].filter(Boolean).join(' · '))}</div>
+                ${notes.map(note => `<div class="stmb-jobs-row-meta">${escapeHtml(note)}</div>`).join('')}
+            </div>
+            <div class="stmb-jobs-row-actions">
+                <button type="button" class="menu_button stmb-jobs-row-action" data-action="backfill-resume" data-avatar="${avatar}"${canResume && !active ? '' : ' disabled'}>${resumeLabel}</button>
+                <button type="button" class="menu_button stmb-jobs-row-action" data-action="backfill-discard" data-avatar="${avatar}" title="${discardHelp}"${active ? ' disabled' : ''}>${discardLabel}</button>
+            </div>
+        </div>`;
 }
 
 function workCount(chat) {
@@ -64,11 +120,23 @@ export async function showBackfillPopup(engine, task, options) {
     const progress = add(footer, 'progress');
     progress.setAttribute('aria-label', title);
     progress.hidden = true;
+    const timeline = add(root, 'ol', '', 'stmb-backfill-timeline');
+    timeline.hidden = true;
+    timeline.setAttribute('aria-label', tr('STMemoryBooks_Backfill_Timeline', 'Backfill jobs'));
     const actions = add(footer, 'div', '', 'stmb-backfill-actions');
     const start = button(actions, tr('STMemoryBooks_Backfill_Start', 'Start backfill'), run);
+    let pauseRequested = false;
+    const pause = button(actions, tr('STMemoryBooks_Jobs_Pause', 'Pause'), () => {
+        pauseRequested = true;
+        pause.disabled = true;
+        pause.textContent = tr('STMemoryBooks_Backfill_Pausing', 'Pausing after this job…');
+    });
+    pause.title = tr('STMemoryBooks_Backfill_PauseHelp', 'Finish the current job, then pause. Resume from the Memory Books jobs list.');
+    pause.hidden = true;
     const cancel = button(actions, tr('STMemoryBooks_Cancel', 'Cancel'), () => popup.completeCancelled());
     cancel.autofocus = true;
     let plan;
+    let resume = options.resume || null;
     let running = false;
     let scanning = false;
     let closed = false;
@@ -171,6 +239,11 @@ export async function showBackfillPopup(engine, task, options) {
             plan = await engine.scan({ interval: mode.value === 'sideprompts' ? 1 : interval.valueAsNumber, mode: mode.value });
             if (closed) return;
             task.throwIfStopped();
+            if (resume) {
+                // Pick up the chats the paused run had selected.
+                const files = new Set(resume.files);
+                for (const chat of plan.branches) if (!files.has(chat.file)) excluded.add(chat.file);
+            }
             render();
             warning.hidden = false;
         } catch (error) {
@@ -187,33 +260,78 @@ export async function showBackfillPopup(engine, task, options) {
         if (!files.size || scanning || running || closed) return;
         running = true;
         start.hidden = preview.hidden = true;
-        progress.hidden = false;
+        progress.hidden = timeline.hidden = pause.hidden = false;
         cancel.textContent = tr('STMemoryBooks_Backfill_Stop', 'Stop');
+        cancel.title = tr('STMemoryBooks_Backfill_StopHelp', 'Stop now. The current request is dropped; saved entries are kept and you can resume from the jobs list.');
         cancel.focus();
+        // Counts carry over from the run this one resumes.
+        const base = resume?.done || 0;
+        const items = [];
+        let current = -1;
+        let failures = 0;
+        const settle = result => {
+            if (current < 0) return;
+            const failed = result.failed.length > failures;
+            failures = result.failed.length;
+            items[current].className = 'stmb-backfill-job ' + (failed ? 'failed' : 'done');
+            items[current].removeAttribute('aria-current');
+        };
+        const settings = { interval: interval.valueAsNumber || options.interval, mode: mode.value };
+        let result;
         try {
-            const result = await engine.run(plan, files, ({ completed, total, file, op }) => {
-                progress.max = total;
-                progress.value = completed;
-                const range = op.kind === 'split' ? '' : ' · ' + op.start + '–' + op.end;
-                status.textContent = (completed + 1) + ' / ' + total + ' · ' + file + range;
+            result = await engine.run(plan, files, report => {
+                settle(report);
+                const { completed, total, index, op } = report;
+                progress.max = base + total;
+                progress.value = base + completed;
+                current = index;
+                items[index].className = 'stmb-backfill-job current';
+                items[index].setAttribute('aria-current', 'step');
+                items[index].scrollIntoView?.({ block: 'nearest' });
+                status.textContent = (base + completed + 1) + ' / ' + (base + total) + ' · ' + jobText(op);
+            }, {
+                paused: () => pauseRequested,
+                onJobs(jobs) {
+                    timeline.replaceChildren();
+                    for (const job of jobs) items.push(add(timeline, 'li', jobText(job), 'stmb-backfill-job'));
+                },
             });
-            progress.value = result.completed;
-            status.textContent = tr('STMemoryBooks_Backfill_Result', '{{completed}} of {{total}} saved · {{generated}} generated · {{shared}} reused', result);
-            if (result.stopped) add(details, 'p', backfillNotice(result.reason));
+            settle(result);
+            progress.value = base + result.completed;
+            status.textContent = tr('STMemoryBooks_Backfill_Result', '{{completed}} of {{total}} saved · {{generated}} generated · {{shared}} reused',
+                { ...result, completed: base + result.completed, total: base + result.total });
+            if (result.paused) add(details, 'p', backfillNotice('paused'));
+            else if (result.stopped) add(details, 'p', backfillNotice(result.reason));
             for (const item of result.failed) add(details, 'p', item.file + ' · ' + backfillNotice(item.reason));
-            if (result.stopped || result.failed.length || result.deferred) {
-                add(details, 'p', tr('STMemoryBooks_Backfill_Resume', 'Reopen the chat and run again to fill remaining gaps. Saved entries are kept.'));
-            }
         } catch (error) {
             status.textContent = backfillNotice(error.backfillReason);
+            result = { completed: 0, total: 0, failed: [], stopped: true, reason: error.backfillReason || 'stopped' };
         } finally {
             running = false;
+            pause.hidden = true;
             cancel.textContent = tr('STMemoryBooks_Close', 'Close');
+            cancel.title = '';
             cancel.focus();
         }
+        const record = recordBackfillRun({ ref: options.ref, ...settings, files: [...files], result, resumed: resume });
+        resume = null;
+        options.onRecord?.();
+        if (record) add(details, 'p', tr('STMemoryBooks_Backfill_ResumeLater', 'Listed in the Memory Books jobs as paused. Resume it there; saved entries are kept.'));
+        else if (result.deferred) add(details, 'p', tr('STMemoryBooks_Backfill_Resume', 'Reopen the chat and run again to fill remaining gaps. Saved entries are kept.'));
     }
 
     const dismissed = popup.show();
     await scan();
+    // A scan that failed keeps the paused record for another try.
+    if (resume && plan && !closed) {
+        if (selected().length) await run();
+        else {
+            // Everything the paused run listed is already saved.
+            clearPausedBackfill(resume.avatarUrl);
+            resume = null;
+            options.onRecord?.();
+            status.textContent = tr('STMemoryBooks_Backfill_NothingLeft', 'Nothing left to backfill.');
+        }
+    }
     await dismissed;
 }

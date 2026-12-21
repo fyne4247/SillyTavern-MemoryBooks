@@ -1055,3 +1055,34 @@ th > .stmb-sort-button { background: none; border: 0; padding: 0; text-align: in
     outline: 2px solid currentColor;
     outline-offset: 2px;
 }
+
+.stmb-backfill-timeline {
+    max-height: 40vh;
+    overflow-y: auto;
+    margin: 0.5em 0 0;
+    padding-inline-start: 2.5em;
+    font-size: 0.9em;
+}
+
+.stmb-backfill-job {
+    padding-block: 0.15em;
+    opacity: 0.6;
+}
+
+.stmb-backfill-job.current {
+    opacity: 1;
+    font-weight: 600;
+}
+
+.stmb-backfill-job.done {
+    opacity: 0.85;
+}
+
+.stmb-backfill-job.done::marker {
+    content: '✓ ';
+}
+
+.stmb-backfill-job.failed {
+    opacity: 1;
+    color: var(--warning, #e5534b);
+}
