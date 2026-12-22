@@ -335,7 +335,7 @@
   "STMemoryBooks_BackfillChatsAtOnceDesc": "Wie viele Chats das Verzweigungen-Nachholen gleichzeitig bearbeitet. Höher ist schneller, sendet aber mehr Anfragen auf einmal: Die Ratenlimits deines Anbieters sind die einzige Grenze. Die Gesamtkosten bleiben gleich.",
   "STMemoryBooks_Backfill_Settings": "Einstellungen zum Verzweigungen-Nachholen",
   "STMemoryBooks_BackfillSidePromptsAtOnce": "Side-Prompts gleichzeitig pro Chat beim Verzweigungen-Nachholen",
-  "STMemoryBooks_BackfillSidePromptsAtOnceDesc": "Wie viele verschiedene Side-Prompts jeder Chat beim Verzweigungen-Nachholen gleichzeitig ausführt. Jeder Chat führt außerdem jeweils eine Erinnerung aus, daher laufen bis zu „Chats gleichzeitig“ × (dieser Wert + 1) Anfragen zusammen. Normale Side-Prompts behalten ihr eigenes Limit.",
+  "STMemoryBooks_BackfillSidePromptsAtOnceDesc": "Wie viele verschiedene Side-Prompts jeder Chat beim Verzweigungen-Nachholen gleichzeitig ausführt, für den Teil seines Verlaufs, den kein anderer Chat des Laufs hat. Auf gemeinsamem Verlauf und beim Nachholen eines einzelnen Chats laufen verschiedene Side-Prompts alle zusammen; jeder Side-Prompt arbeitet seine Bereiche weiterhin der Reihe nach ab. Normale Side-Prompts behalten ihr eigenes Limit.",
   "STMemoryBooks_Backfill_ThisChat": "(dieser Chat)",
   "STMemoryBooks_CopyMemoryBooksOnBranchDesc": "Wenn aktiviert, erhalten neue Chat-Zweige unabhängige Kopien ihrer aktiven chatgebundenen oder manuellen Memory Books.",
   "STMemoryBooks_BranchCopySuccess": "Das verzweigte Memory Book „{{name}}“ wurde erstellt und gebunden.",

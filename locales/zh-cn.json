@@ -334,7 +334,7 @@
   "STMemoryBooks_BackfillChatsAtOnceDesc": "分支回填同时处理的聊天数量。数值越高越快，但一次发出的请求也越多：唯一的上限是服务商的速率限制。总费用不变。",
   "STMemoryBooks_Backfill_Settings": "分支回填设置",
   "STMemoryBooks_BackfillSidePromptsAtOnce": "分支回填每个聊天同时运行的侧提示词数",
-  "STMemoryBooks_BackfillSidePromptsAtOnceDesc": "分支回填时每个聊天同时运行的不同侧提示词数量。每个聊天还会一次运行一条记忆，因此最多会同时运行“同时处理的聊天数 ×（此值 + 1）”个请求。普通侧提示词保留各自的上限。",
+  "STMemoryBooks_BackfillSidePromptsAtOnceDesc": "分支回填时，每个聊天在其独有历史（本次运行中其他聊天没有的部分）上同时运行的不同侧提示词数量。在共享历史上，以及只回填一个聊天时，不同的侧提示词会全部同时运行；每个侧提示词仍按顺序处理各自的范围。普通侧提示词保留各自的上限。",
   "STMemoryBooks_Backfill_ThisChat": "（当前聊天）",
   "STMemoryBooks_CopyMemoryBooksOnBranchDesc": "启用后，新聊天分支将获得当前聊天绑定或手动指定记忆书的独立副本。",
   "STMemoryBooks_BranchCopySuccess": "已创建并绑定分支记忆书“{{name}}”。",

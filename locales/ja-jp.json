@@ -335,7 +335,7 @@
   "STMemoryBooks_BackfillChatsAtOnceDesc": "ブランチの一括補完が同時に処理するチャット数です。多いほど速くなりますが、一度に送るリクエストも増えます。上限はプロバイダーのレート制限のみです。総コストは変わりません。",
   "STMemoryBooks_Backfill_Settings": "ブランチの一括補完の設定",
   "STMemoryBooks_BackfillSidePromptsAtOnce": "ブランチの一括補完でチャットごとに同時実行するサイドプロンプト数",
-  "STMemoryBooks_BackfillSidePromptsAtOnceDesc": "ブランチの一括補完中に、各チャットが同時に実行する異なるサイドプロンプトの数です。各チャットはメモリも1つずつ実行するため、同時に走るリクエストは最大で「同時チャット数 ×（この値 + 1）」です。通常のサイドプロンプトは各自の上限を使います。",
+  "STMemoryBooks_BackfillSidePromptsAtOnceDesc": "ブランチの一括補完中に、各チャットが同時に実行する異なるサイドプロンプトの数です。これは、実行中のほかのチャットにない履歴部分に適用されます。共有された履歴と、チャット1つだけの一括補完では、異なるサイドプロンプトはすべて同時に実行されます。各サイドプロンプトは引き続き範囲を順番に処理します。通常のサイドプロンプトは各自の上限を使います。",
   "STMemoryBooks_Backfill_ThisChat": "（このチャット）",
   "STMemoryBooks_CopyMemoryBooksOnBranchDesc": "有効にすると、新しいチャットブランチには、チャットにバインドされた、または手動指定された有効なメモリーブックの独立したコピーが作成されます。",
   "STMemoryBooks_BranchCopySuccess": "ブランチ用メモリーブック「{{name}}」を作成してバインドしました。",

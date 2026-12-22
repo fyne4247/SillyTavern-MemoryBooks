@@ -78,7 +78,8 @@ function branchSettings(meta, manual) {
         boundary: markers.highestMemoryProcessed ?? -1, manualBoundary: !!markers.highestMemoryProcessedManuallySet,
         profile: markers.memoryProfileKey, context: markers.contextSettingKey,
         set: markers.sidePromptAfterMemorySetKey, targets: markers.sidePromptLorebookOverrides,
-        copies: markers.branchLorebookCopies,
+        // A skipped copy changes no book, and opening a branch can write one mid-run.
+        copies: markers.branchLorebookCopies?.status === 'skipped' ? undefined : markers.branchLorebookCopies,
     });
 }
 
@@ -535,9 +536,10 @@ export function createBranchBackfill(io) {
 
     /**
      * Separate branches run at once, up to io.limits().chats. Within a branch, memories
-     * run in order and each side prompt runs in order with itself; different side prompts
-     * run together up to io.limits().sidePrompts, and a side prompt waits only for the
-     * memories its context reads. A range shared by several branches is generated once:
+     * run in order and each side prompt runs in order with itself, and a side prompt waits
+     * only for the memories its context reads. Different side prompts on a range other
+     * chats of the run share run together freely; past the fork, a branch runs up to
+     * io.limits().sidePrompts of its own at once. A run of one chat is never limited. A range shared by several branches is generated once:
      * the others wait for that result. Reads, stages and saves of one branch run one at a
      * time. control.paused() stops new jobs and lets running ones finish. control.onJobs
      * gets the ordered job list before the first one. progress gets one event per job
@@ -697,6 +699,12 @@ export function createBranchBackfill(io) {
                 chains.get(recipe).push(job);
             }
             const gate = limiter(sidePromptLimit);
+            // Work another chat of the run also needs is the shared trunk: only its side
+            // prompt's own order holds it back. A run of one chat has no forks at all.
+            const ungated = job => included.length < 2 || included.some(other => other !== chat &&
+                [...other.reports].some(op => op.start === job.op.start && op.end === job.op.end &&
+                    fingerprint(op.recipe.identity) === fingerprint(job.op.recipe.identity)) &&
+                compatible(other, chat, job.op));
             const memoryLane = (async () => {
                 for (const job of memories) {
                     try {
@@ -712,7 +720,7 @@ export function createBranchBackfill(io) {
                     if (job.op.recipe.previous) {
                         await Promise.all(memories.filter(m => m.op.end < job.op.start).map(m => m.settled.promise));
                     }
-                    await gate(() => execute(job));
+                    await (ungated(job) ? execute(job) : gate(() => execute(job)));
                 }
             });
             await Promise.all([memoryLane, ...reportLanes]);

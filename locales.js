@@ -608,7 +608,7 @@ export const localeData_en = {
     'STMemoryBooks_BackfillChatsAtOnceDesc': "How many chats a branch backfill works on at the same time. Higher is faster but sends more requests at once: your provider's rate limits are the only cap. The total cost is the same.",
     'STMemoryBooks_Backfill_Settings': "Backfill settings",
     'STMemoryBooks_BackfillSidePromptsAtOnce': "Branch backfill side prompts at once per chat",
-    'STMemoryBooks_BackfillSidePromptsAtOnceDesc': "How many different side prompts each chat runs at the same time during a branch backfill. Each chat also runs one memory at a time, so up to chats at once \u00d7 (this + 1) requests run together. Regular side prompts keep their own limit.",
+    'STMemoryBooks_BackfillSidePromptsAtOnceDesc': "How many different side prompts each chat runs at the same time during a branch backfill, on the part of its history no other chat in the run has. On shared history, and in a backfill of one chat, different side prompts all run together; each side prompt still runs its ranges in order. Regular side prompts keep their own limit.",
     'STMemoryBooks_Backfill_ThisChat': "(this chat)",
     'STMemoryBooks_BranchCopySuccess': 'Created and bound branch Memory Book "{{name}}".',
     'STMemoryBooks_BranchCopySuccessMultiple': 'Created and bound {{count}} branch Memory Books for "{{chat}}".',

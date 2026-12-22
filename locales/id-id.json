@@ -334,7 +334,7 @@
   "STMemoryBooks_BackfillChatsAtOnceDesc": "Berapa banyak obrolan yang dikerjakan pelengkapan cabang pada waktu yang sama. Lebih tinggi lebih cepat, tetapi mengirim lebih banyak permintaan sekaligus: batas laju penyedia Anda adalah satu-satunya batasan. Total biayanya sama.",
   "STMemoryBooks_Backfill_Settings": "Pengaturan pelengkapan cabang",
   "STMemoryBooks_BackfillSidePromptsAtOnce": "Side prompt sekaligus per obrolan pada pelengkapan cabang",
-  "STMemoryBooks_BackfillSidePromptsAtOnceDesc": "Berapa banyak side prompt berbeda yang dijalankan setiap obrolan pada waktu yang sama selama pelengkapan cabang. Setiap obrolan juga menjalankan satu memori pada satu waktu, jadi hingga \"obrolan sekaligus\" × (nilai ini + 1) permintaan berjalan bersamaan. Side prompt biasa tetap memakai batasnya sendiri.",
+  "STMemoryBooks_BackfillSidePromptsAtOnceDesc": "Berapa banyak side prompt berbeda yang dijalankan setiap obrolan pada waktu yang sama selama pelengkapan cabang, pada bagian riwayatnya yang tidak dimiliki obrolan lain dalam proses ini. Pada riwayat bersama, dan saat melengkapi satu obrolan saja, side prompt yang berbeda berjalan bersamaan; setiap side prompt tetap mengerjakan rentangnya secara berurutan. Side prompt biasa tetap memakai batasnya sendiri.",
   "STMemoryBooks_Backfill_ThisChat": "(obrolan ini)",
   "STMemoryBooks_CopyMemoryBooksOnBranchDesc": "Saat diaktifkan, cabang obrolan baru menerima salinan independen dari Buku Memori aktif yang terikat ke obrolan atau dipilih secara manual.",
   "STMemoryBooks_BranchCopySuccess": "Buku Memori cabang “{{name}}” telah dibuat dan diikat.",

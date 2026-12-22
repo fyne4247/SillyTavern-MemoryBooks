@@ -469,7 +469,7 @@
   "STMemoryBooks_BackfillChatsAtOnceDesc": "Quantas conversas o preenchimento de ramificações processa ao mesmo tempo. Quanto maior, mais rápido, mas mais solicitações são enviadas de uma vez: os limites de taxa do seu provedor são o único teto. O custo total é o mesmo.",
   "STMemoryBooks_Backfill_Settings": "Configurações do preenchimento de ramificações",
   "STMemoryBooks_BackfillSidePromptsAtOnce": "Side prompts simultâneos por conversa no preenchimento de ramificações",
-  "STMemoryBooks_BackfillSidePromptsAtOnceDesc": "Quantos side prompts diferentes cada conversa executa ao mesmo tempo durante o preenchimento de ramificações. Cada conversa também executa uma memória por vez, então até \"conversas simultâneas\" × (este valor + 1) solicitações rodam juntas. Os side prompts normais mantêm o próprio limite.",
+  "STMemoryBooks_BackfillSidePromptsAtOnceDesc": "Quantos side prompts diferentes cada conversa executa ao mesmo tempo durante o preenchimento de ramificações, na parte do histórico que nenhuma outra conversa da execução tem. No histórico compartilhado, e ao preencher uma única conversa, side prompts diferentes rodam todos juntos; cada side prompt continua processando seus intervalos em ordem. Os side prompts normais mantêm o próprio limite.",
   "STMemoryBooks_Backfill_ThisChat": "(esta conversa)",
   "STMemoryBooks_CopyMemoryBooksOnBranchDesc": "Quando ativado, novas ramificações do chat recebem cópias independentes dos Livros de Memória ativos, vinculados ao chat ou manuais.",
   "STMemoryBooks_BranchCopySuccess": "O Livro de Memória da ramificação “{{name}}” foi criado e vinculado.",

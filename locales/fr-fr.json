@@ -335,7 +335,7 @@
   "STMemoryBooks_BackfillChatsAtOnceDesc": "Nombre de discussions traitées en même temps par la complétion des branches. Plus la valeur est élevée, plus c’est rapide, mais plus de requêtes sont envoyées à la fois : les limites de débit de votre fournisseur sont la seule limite. Le coût total reste le même.",
   "STMemoryBooks_Backfill_Settings": "Paramètres de complétion des branches",
   "STMemoryBooks_BackfillSidePromptsAtOnce": "Side prompts simultanés par discussion lors de la complétion des branches",
-  "STMemoryBooks_BackfillSidePromptsAtOnceDesc": "Nombre de side prompts différents que chaque discussion exécute en même temps lors de la complétion des branches. Chaque discussion exécute aussi un souvenir à la fois : jusqu’à « discussions simultanées » × (cette valeur + 1) requêtes tournent ensemble. Les side prompts habituels gardent leur propre limite.",
+  "STMemoryBooks_BackfillSidePromptsAtOnceDesc": "Nombre de side prompts différents que chaque discussion exécute en même temps lors de la complétion des branches, sur la partie de son historique qu’aucune autre discussion de l’exécution ne possède. Sur l’historique commun, et lors de la complétion d’une seule discussion, les side prompts différents tournent tous ensemble ; chaque side prompt traite toujours ses plages dans l’ordre. Les side prompts habituels gardent leur propre limite.",
   "STMemoryBooks_Backfill_ThisChat": "(cette discussion)",
   "STMemoryBooks_CopyMemoryBooksOnBranchDesc": "Si activé, les nouvelles branches du chat reçoivent des copies indépendantes de leurs Memory Books actifs, liés au chat ou manuels.",
   "STMemoryBooks_BranchCopySuccess": "Le Memory Book de branche « {{name}} » a été créé et lié.",

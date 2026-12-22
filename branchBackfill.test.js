@@ -611,21 +611,26 @@ test('an unbound branch starts from the related chat whose own book covers the m
 });
 
 const tick = () => new Promise(resolve => setTimeout(resolve, 1));
-// Tracks how many generations run at once, overall and per branch.
-function concurrency(f) {
+// Tracks how many generations run at once, overall and per branch. own: the side prompts
+// of a branch's own part, past its fork from every other chat of the run (all by default).
+function concurrency(f, own = () => true) {
     const live = new Map();
-    const peak = { all: 0, files: 0, reports: {} };
+    const peak = { all: 0, files: 0, reports: {}, shared: 0 };
     f.hooks.generate = async (state, chat, op) => {
         live.set(op, chat.file);
         peak.all = Math.max(peak.all, live.size);
         peak.files = Math.max(peak.files, new Set(live.values()).size);
-        const reports = [...live].filter(([o, file]) => file === chat.file && o.kind === 'report').length;
+        const reports = [...live].filter(([o, file]) => file === chat.file && o.kind === 'report' && own(file, o)).length;
         peak.reports[chat.file] = Math.max(peak.reports[chat.file] || 0, reports);
+        peak.shared = Math.max(peak.shared, [...live].filter(([o, file]) => o.kind === 'report' && !own(file, o)).length);
         await tick();
         live.delete(op);
     };
     return peak;
 }
+// A range is a branch's own when no other chat of the run has all of it.
+const ownRange = (f, files) => (file, op) => files.every(other => other === file ||
+    f.chats[other].findIndex((m, i) => m.mes !== f.chats[file][i]?.mes) <= op.end);
 
 for (const chats of [1, 2, 3]) {
     test('branches run at once up to the chats limit, in order within each, with shared ranges generated once, chats=' + chats, async () => {
@@ -649,11 +654,11 @@ for (const chats of [1, 2, 3]) {
 }
 
 for (const sidePrompts of [1, 2]) {
-    test('different side prompts run together up to the side prompt limit, each in order with itself, limit=' + sidePrompts, async () => {
+    test('past a fork, a branch runs its own side prompts together up to the limit, each in order with itself, limit=' + sidePrompts, async () => {
         const f = fixture();
         f.limits = { chats: 3, sidePrompts };
         f.trackers = [['interval', 4], ['after', null]];
-        const peak = concurrency(f);
+        const peak = concurrency(f, ownRange(f, ['A', 'B', 'C', 'D']));
         const result = await f.run(await f.scan('both'));
         assert.deepEqual(result.failed, []);
         assert.equal(result.completed, 24);
@@ -669,6 +674,35 @@ for (const sidePrompts of [1, 2]) {
         }
     });
 }
+
+test('side prompts on a range other chats share run together whatever the limit', async () => {
+    const f = fixture();
+    f.limits = { chats: 1, sidePrompts: 1 };
+    f.trackers = [['interval', 4], ['after', null], ['third', 4]];
+    const peak = concurrency(f, ownRange(f, ['A', 'B', 'C', 'D']));
+    const result = await f.run(await f.scan('both'));
+    assert.deepEqual(result.failed, []);
+    assert.ok(peak.shared > 1);
+    assert.ok(Object.values(peak.reports).every(n => n <= 1));
+});
+
+test('a run of one chat runs its different side prompts together whatever the limit', async () => {
+    const f = fixture();
+    f.limits = { chats: 1, sidePrompts: 1 };
+    f.trackers = [['interval', 4], ['after', null]];
+    const peak = concurrency(f);
+    const result = await f.run(await f.scan('both'), ['A']);
+    assert.deepEqual(result.failed, []);
+    assert.ok(peak.reports.A > 1);
+});
+
+test('a skipped branch lorebook copy written mid-run does not count as a changed chat', async () => {
+    const f = fixture({ hooks: { generate: state => {
+        state.meta.B.STMemoryBooks.branchLorebookCopies = { version: 1, status: 'skipped', parentChatId: 'A', branchChatId: 'B', mappings: [] };
+    } } });
+    const result = await f.run(await f.scan());
+    assert.deepEqual(result.failed, []);
+});
 
 test('a side prompt that reads past memories waits for them; a memory never waits for a side prompt', async () => {
     const f = fixture();

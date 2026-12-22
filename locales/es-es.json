@@ -335,7 +335,7 @@
   "STMemoryBooks_BackfillChatsAtOnceDesc": "Cuántos chats procesa a la vez el completado de ramas. Un valor mayor es más rápido, pero envía más solicitudes a la vez: los límites de tasa de tu proveedor son el único tope. El coste total es el mismo.",
   "STMemoryBooks_Backfill_Settings": "Ajustes de completar ramas",
   "STMemoryBooks_BackfillSidePromptsAtOnce": "Side Prompts simultáneos por chat al completar ramas",
-  "STMemoryBooks_BackfillSidePromptsAtOnceDesc": "Cuántos Side Prompts distintos ejecuta cada chat a la vez al completar ramas. Cada chat también ejecuta un recuerdo a la vez, así que se ejecutan juntas hasta «chats simultáneos» × (este valor + 1) solicitudes. Los Side Prompts normales mantienen su propio límite.",
+  "STMemoryBooks_BackfillSidePromptsAtOnceDesc": "Cuántos Side Prompts distintos ejecuta cada chat a la vez al completar ramas, en la parte de su historial que ningún otro chat de la ejecución tiene. En el historial compartido, y al completar un solo chat, los Side Prompts distintos se ejecutan todos juntos; cada Side Prompt sigue procesando sus rangos en orden. Los Side Prompts normales mantienen su propio límite.",
   "STMemoryBooks_Backfill_ThisChat": "(este chat)",
   "STMemoryBooks_CopyMemoryBooksOnBranchDesc": "Cuando está activado, las nuevas ramas del chat reciben copias independientes de sus Libros de Memoria activos, ya sean vinculados al chat o manuales.",
   "STMemoryBooks_BranchCopySuccess": "Se creó y vinculó el Libro de Memoria de la rama «{{name}}».",
