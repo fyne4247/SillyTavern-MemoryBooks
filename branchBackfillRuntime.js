@@ -81,6 +81,19 @@ export function backfillChatsAtOnce(settings) {
     return Number.isFinite(value) && value >= 1 ? value : 3;
 }
 
+/** Branch backfill side prompts at once in each chat: 1–10, default 1. Regular side prompts keep their own limit. */
+export function backfillSidePromptsAtOnce(settings) {
+    const value = Math.floor(Number(settings?.backfillSidePromptsAtOnce ?? 1));
+    return Number.isFinite(value) ? clampInt(value, 1, 10) : 1;
+}
+
+/** A number typed into a backfill setting. Empty, blank or not a number keeps the stored value. */
+export function backfillSettingNumber(value, stored) {
+    if (value == null || String(value).trim() === '') return stored;
+    const parsed = Math.floor(Number(value));
+    return Number.isFinite(parsed) ? parsed : stored;
+}
+
 function modelIdentity({ api, model, temperature, connectionProfileId, reverseProxy }) {
     return { api, model, temperature, connectionProfileId, reverseProxy: !!reverseProxy };
 }
@@ -196,7 +209,7 @@ export function createBackfillRuntime({ io, catchup, task, settings, getPrompt }
         cached: name => worldInfoCache.get(name),
         limits: () => ({
             chats: backfillChatsAtOnce(defaults),
-            sidePrompts: clampInt(defaults.sidePromptsMaxConcurrent ?? 2, 1, 10),
+            sidePrompts: backfillSidePromptsAtOnce(defaults),
         }),
         // Memories use the backfill setting; each side prompt uses its own auto-retry setting.
         retryLimit: op => (op.kind === 'memory'

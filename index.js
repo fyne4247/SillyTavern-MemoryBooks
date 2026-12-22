@@ -63,7 +63,7 @@ import {
 } from "./addlore.js";
 import { autoCreateLorebook } from "./autocreate.js";
 import { createBranchCatchup } from "./branchCatchup.js";
-import { backfillChatsAtOnce, backfillMemoryRetries, createBackfillRuntime } from "./branchBackfillRuntime.js";
+import { backfillChatsAtOnce, backfillMemoryRetries, backfillSettingNumber, backfillSidePromptsAtOnce, createBackfillRuntime } from "./branchBackfillRuntime.js";
 import { isRetryableError } from "./memoryRetryPolicy.js";
 import { findStoredBookName } from "./storedLorebookLookup.js";
 import { backfillNotice, renderPausedBackfillRow, showBackfillPopup } from "./branchBackfillPopup.js";
@@ -609,6 +609,40 @@ const branchCatchup = createBranchCatchup(branchIO);
 setBranchDistributor(branchCatchup.distribute);
 
 let backfillActive = false;
+// The branch backfill settings, as its popup shows and edits them.
+function backfillSettings(moduleSettings) {
+  return {
+    bindClosed: moduleSettings.backfillBindClosedChats !== false,
+    memoryRetries: backfillMemoryRetries(moduleSettings),
+    chatsAtOnce: backfillChatsAtOnce(moduleSettings),
+    sidePromptsAtOnce: backfillSidePromptsAtOnce(moduleSettings),
+  };
+}
+
+// Stores the changed values, each clamped to its range, and returns what was stored.
+// An empty field or a value that is not a number keeps the stored one. Takes effect from the next run.
+function saveBackfillSettings(moduleSettings, patch) {
+  const number = (value, key) => backfillSettingNumber(value, moduleSettings[key]);
+  if ("bindClosed" in patch) moduleSettings.backfillBindClosedChats = !!patch.bindClosed;
+  if ("memoryRetries" in patch) {
+    moduleSettings.backfillMemoryRetries = backfillMemoryRetries({
+      backfillMemoryRetries: number(patch.memoryRetries, "backfillMemoryRetries"),
+    });
+  }
+  if ("chatsAtOnce" in patch) {
+    moduleSettings.backfillChatsAtOnce = backfillChatsAtOnce({
+      backfillChatsAtOnce: number(patch.chatsAtOnce, "backfillChatsAtOnce"),
+    });
+  }
+  if ("sidePromptsAtOnce" in patch) {
+    moduleSettings.backfillSidePromptsAtOnce = backfillSidePromptsAtOnce({
+      backfillSidePromptsAtOnce: number(patch.sidePromptsAtOnce, "backfillSidePromptsAtOnce"),
+    });
+  }
+  saveSettingsDebounced();
+  return backfillSettings(moduleSettings);
+}
+
 async function handleBranchBackfill(args = {}) {
   if (backfillActive || isProcessingMemory || isProcessingArc) {
     toastr.warning(backfillNotice("busy"), "STMemoryBooks");
@@ -636,7 +670,8 @@ async function handleBranchBackfill(args = {}) {
     const engine = createBackfillRuntime({ io: branchIO, catchup: branchCatchup, task, settings, getPrompt: getEffectivePromptAsync });
     await showBackfillPopup(engine, task, {
       interval, mode, resume, autoStart: !!explicit, ref: getCurrentStmbChatRef(), onRecord: refreshStmbJobsUi,
-      bindClosed: settings.moduleSettings.backfillBindClosedChats !== false,
+      settings: backfillSettings(settings.moduleSettings),
+      onSettings: patch => saveBackfillSettings(settings.moduleSettings, patch),
     });
   };
   backfillActive = true;
@@ -793,6 +828,7 @@ const defaultSettings = {
     backfillBindClosedChats: true,
     backfillMemoryRetries: 2,
     backfillChatsAtOnce: 3,
+    backfillSidePromptsAtOnce: 1,
     autoAcceptGroupParticipants: false,
     characterAwareMemories: true,
     useSeparateGroupSidePrompts: true,
@@ -3096,6 +3132,7 @@ function validateSettings(settings) {
   }
   settings.moduleSettings.backfillMemoryRetries = backfillMemoryRetries(settings.moduleSettings);
   settings.moduleSettings.backfillChatsAtOnce = backfillChatsAtOnce(settings.moduleSettings);
+  settings.moduleSettings.backfillSidePromptsAtOnce = backfillSidePromptsAtOnce(settings.moduleSettings);
   if (settings.moduleSettings.autoAcceptGroupParticipants === undefined) {
     settings.moduleSettings.autoAcceptGroupParticipants = false;
   }
@@ -11531,10 +11568,6 @@ async function buildSettingsTemplateData({ includeSidePromptSets = false } = {})
     autoCreateLorebook: settings.moduleSettings.autoCreateLorebook ?? false,
     copyMemoryBooksOnBranch:
       settings.moduleSettings.copyMemoryBooksOnBranch !== false,
-    backfillBindClosedChats:
-      settings.moduleSettings.backfillBindClosedChats !== false,
-    backfillMemoryRetries: backfillMemoryRetries(settings.moduleSettings),
-    backfillChatsAtOnce: backfillChatsAtOnce(settings.moduleSettings),
     lorebookNameTemplate:
       settings.moduleSettings.lorebookNameTemplate ||
       "LTM - {{char}} - {{chat}}",
@@ -12039,30 +12072,6 @@ function setupSettingsEventListeners(popupInstance = currentPopupInstance) {
       return;
     }
 
-    if (e.target.matches("#stmb-backfill-bind-closed-chats")) {
-      settings.moduleSettings.backfillBindClosedChats = e.target.checked;
-      saveSettingsDebounced();
-      return;
-    }
-
-    if (e.target.matches("#stmb-backfill-memory-retries")) {
-      const value = parseInt(e.target.value);
-      if (!isNaN(value) && value >= 0 && value <= 5) {
-        settings.moduleSettings.backfillMemoryRetries = value;
-        saveSettingsDebounced();
-      }
-      return;
-    }
-
-    if (e.target.matches("#stmb-backfill-chats-at-once")) {
-      const value = parseInt(e.target.value);
-      if (!isNaN(value) && value >= 1) {
-        settings.moduleSettings.backfillChatsAtOnce = value;
-        saveSettingsDebounced();
-      }
-      return;
-    }
-
     if (e.target.matches("#stmb-manual-mode-enabled")) {
       const isEnabling = e.target.checked;
 
@@ -12560,21 +12569,6 @@ function persistMainPopupSettings(popupElement) {
   const copyMemoryBooksOnBranch =
     popupElement.querySelector("#stmb-copy-memory-books-on-branch")?.checked ??
     (settings.moduleSettings.copyMemoryBooksOnBranch !== false);
-  const backfillBindClosedChats =
-    popupElement.querySelector("#stmb-backfill-bind-closed-chats")?.checked ??
-    (settings.moduleSettings.backfillBindClosedChats !== false);
-  const backfillMemoryRetriesValue = backfillMemoryRetries({
-    backfillMemoryRetries: readIntInput(
-      popupElement.querySelector("#stmb-backfill-memory-retries"),
-      backfillMemoryRetries(settings.moduleSettings),
-    ),
-  });
-  const backfillChatsAtOnceValue = backfillChatsAtOnce({
-    backfillChatsAtOnce: readIntInput(
-      popupElement.querySelector("#stmb-backfill-chats-at-once"),
-      backfillChatsAtOnce(settings.moduleSettings),
-    ),
-  });
   const autoHideMode =
     popupElement.querySelector("#stmb-auto-hide-mode")?.value ??
     getAutoHideMode(settings.moduleSettings);
@@ -12743,24 +12737,6 @@ function persistMainPopupSettings(popupElement) {
     (settings.moduleSettings.copyMemoryBooksOnBranch !== false)
   ) {
     settings.moduleSettings.copyMemoryBooksOnBranch = copyMemoryBooksOnBranch;
-    hasChanges = true;
-  }
-
-  if (
-    backfillBindClosedChats !==
-    (settings.moduleSettings.backfillBindClosedChats !== false)
-  ) {
-    settings.moduleSettings.backfillBindClosedChats = backfillBindClosedChats;
-    hasChanges = true;
-  }
-
-  if (backfillMemoryRetriesValue !== settings.moduleSettings.backfillMemoryRetries) {
-    settings.moduleSettings.backfillMemoryRetries = backfillMemoryRetriesValue;
-    hasChanges = true;
-  }
-
-  if (backfillChatsAtOnceValue !== settings.moduleSettings.backfillChatsAtOnce) {
-    settings.moduleSettings.backfillChatsAtOnce = backfillChatsAtOnceValue;
     hasChanges = true;
   }
 

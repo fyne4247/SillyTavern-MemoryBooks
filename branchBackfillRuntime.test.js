@@ -534,3 +534,31 @@ test('backfill memories retry with the backfill setting and side prompts with th
     assert.deepEqual(failed.failed, [{ file: 'A', reason: 'unavailable' }]);
     assert.deepEqual(g.waits.filter(ms => ms >= 2000), []);
 });
+
+test('backfill runs side prompts one at a time per chat by default, apart from the regular side prompt limit', () => {
+    const h = harness();
+    // The engine gets the backfill setting, not sidePromptsMaxConcurrent. The real clamp, not the harness stub.
+    let engineIo;
+    const deps = { ...h.deps, clampInt: (n, min, max) => Math.min(Math.max(n, min), max),
+        createBranchBackfill: io => { engineIo = io; return {}; } };
+    loadModule('branchBackfillRuntime.js', deps, 'createBackfillRuntime, backfillSidePromptsAtOnce');
+    assert.equal(deps.backfillSidePromptsAtOnce({}), 1);
+    assert.equal(deps.backfillSidePromptsAtOnce({ backfillSidePromptsAtOnce: 4 }), 4);
+    assert.equal(deps.backfillSidePromptsAtOnce({ backfillSidePromptsAtOnce: 40 }), 10);
+    assert.equal(deps.backfillSidePromptsAtOnce({ backfillSidePromptsAtOnce: 0 }), 1);
+    assert.equal(deps.backfillSidePromptsAtOnce({ backfillSidePromptsAtOnce: 'x' }), 1);
+    const settings = { ...h.settings, moduleSettings: { ...h.settings.moduleSettings, sidePromptsMaxConcurrent: 5, backfillChatsAtOnce: 3 } };
+    deps.createBackfillRuntime({ io: h.io, catchup: createBranchCatchup(h.io), task: { signal: new AbortController().signal }, settings });
+    assert.deepEqual({ ...engineIo.limits() }, { chats: 3, sidePrompts: 1 });
+    settings.moduleSettings.backfillSidePromptsAtOnce = 2;
+    assert.deepEqual({ ...engineIo.limits() }, { chats: 3, sidePrompts: 2 });
+});
+
+test('an emptied or invalid backfill setting field keeps the stored value', () => {
+    const deps = {};
+    loadModule('branchBackfillRuntime.js', deps, 'backfillSettingNumber');
+    for (const value of ['', '   ', null, undefined, 'x']) assert.equal(deps.backfillSettingNumber(value, 4), 4);
+    assert.equal(deps.backfillSettingNumber('0', 4), 0);
+    assert.equal(deps.backfillSettingNumber('2.7', 4), 2);
+    assert.equal(deps.backfillSettingNumber(3, 4), 3);
+});

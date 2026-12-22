@@ -90,6 +90,58 @@ export function renderPausedBackfillRow(record, { canResume, active }) {
         </div>`;
 }
 
+function warningText(bindClosed) {
+    return bindClosed === false
+        ? tr('STMemoryBooks_Backfill_ConfirmBindOnOpen', 'Selected chats may make paid AI requests, including extra requests for compaction. Each result saves without a separate preview. The open chat is bound to its new book at the end of the run; other chats are bound when you next open them.')
+        : tr('STMemoryBooks_Backfill_Confirm', 'Selected chats may make paid AI requests, including extra requests for compaction. Each result saves without a separate preview. Each chat is bound to its new book at the end of the run unless it changed in the meantime.');
+}
+
+/**
+ * The backfill settings, folded under the preview controls. Each change is saved at once
+ * through onSettings, which returns the stored values, and applies from the next run.
+ */
+function settingsPanel(parent, options, onChange) {
+    let current = { ...options.settings };
+    const panel = add(parent, 'details', '', 'marginTop10');
+    add(panel, 'summary', tr('STMemoryBooks_Backfill_Settings', 'Backfill settings'));
+    const save = patch => {
+        current = options.onSettings ? options.onSettings(patch) : { ...current, ...patch };
+        show();
+        onChange(current);
+    };
+    const bindLabel = add(panel, 'label', '', 'checkbox_label');
+    const bind = add(bindLabel, 'input');
+    bind.type = 'checkbox';
+    add(bindLabel, 'span', tr('STMemoryBooks_BackfillBindClosedChats', 'Bind closed chats at the end of a branch backfill'));
+    add(panel, 'small', tr('STMemoryBooks_BackfillBindClosedChatsDesc', 'Saves each closed chat with its new book. Turn this off if you use SillyTavern in more than one tab or device at once: a message sent to that chat elsewhere at the same moment could be overwritten. When off, closed chats are bound when you next open them.'), 'opacity50p');
+    bind.addEventListener('change', () => save({ bindClosed: bind.checked }));
+    const number = (key, text, help, min, max) => {
+        const label = add(panel, 'label');
+        add(label, 'span', text);
+        const input = add(label, 'input', '', 'text_pole');
+        Object.assign(input, { type: 'number', min, step: 1 });
+        if (max) input.max = max;
+        add(panel, 'small', help, 'opacity50p');
+        input.addEventListener('change', () => save({ [key]: input.value }));
+        return input;
+    };
+    const retries = number('memoryRetries', tr('STMemoryBooks_BackfillMemoryRetries', 'Branch backfill memory retries'),
+        tr('STMemoryBooks_BackfillMemoryRetriesDesc', 'How many times a branch backfill memory is tried again after a connection error or a cut-off or invalid response, 2 seconds apart. Each retry is another paid request. Side prompts use their own auto-retry setting.'), 0, 5);
+    const chats = number('chatsAtOnce', tr('STMemoryBooks_BackfillChatsAtOnce', 'Branch backfill chats at once'),
+        tr('STMemoryBooks_BackfillChatsAtOnceDesc', "How many chats a branch backfill works on at the same time. Higher is faster but sends more requests at once: your provider's rate limits are the only cap. The total cost is the same."), 1);
+    const sidePrompts = number('sidePromptsAtOnce', tr('STMemoryBooks_BackfillSidePromptsAtOnce', 'Branch backfill side prompts at once per chat'),
+        tr('STMemoryBooks_BackfillSidePromptsAtOnceDesc', 'How many different side prompts each chat runs at the same time during a branch backfill. Each chat also runs one memory at a time, so up to chats at once × (this + 1) requests run together. Regular side prompts keep their own limit.'), 1, 10);
+    // Shows the stored values, so an out-of-range entry snaps back to what was saved.
+    function show() {
+        bind.checked = current.bindClosed !== false;
+        retries.value = current.memoryRetries;
+        chats.value = current.chatsAtOnce;
+        sidePrompts.value = current.sidePromptsAtOnce;
+    }
+    show();
+    return panel;
+}
+
 function workCount(chat) {
     if (chat.blocked) return 0;
     return chat.memories.length + chat.reports.length || Number(chat.split);
@@ -110,9 +162,9 @@ export async function showBackfillPopup(engine, task, options) {
     add(mode, 'option', tr('STMemoryBooks_SidePrompts', 'Side Prompts')).value = 'sideprompts';
     mode.value = options.mode;
     const update = button(controls, tr('STMemoryBooks_Backfill_Update', 'Update preview'), scan);
-    const warning = add(preview, 'p', options.bindClosed === false
-        ? tr('STMemoryBooks_Backfill_ConfirmBindOnOpen', 'Selected chats may make paid AI requests, including extra requests for compaction. Each result saves without a separate preview. The open chat is bound to its new book at the end of the run; other chats are bound when you next open them.')
-        : tr('STMemoryBooks_Backfill_Confirm', 'Selected chats may make paid AI requests, including extra requests for compaction. Each result saves without a separate preview. Each chat is bound to its new book at the end of the run unless it changed in the meantime.'));
+    // The preview is hidden while a run goes, so settings change only between runs.
+    settingsPanel(preview, options, current => { warning.textContent = warningText(current.bindClosed); });
+    const warning = add(preview, 'p', warningText(options.settings?.bindClosed));
     const rows = add(preview, 'div', '', 'stmb-backfill-rows');
     const details = add(root, 'div');
     const footer = add(root, 'div', '', 'stmb-backfill stmb-backfill-footer');
@@ -206,7 +258,8 @@ export async function showBackfillPopup(engine, task, options) {
                 refreshSelection();
             });
             const info = add(row, 'span');
-            add(info, 'strong', chat.file);
+            const name = add(info, 'strong', chat.file);
+            if (chat.file === plan.root?.file) name.append(' ' + tr('STMemoryBooks_Backfill_ThisChat', '(this chat)'));
             if (chat.blocked) {
                 add(info, 'span', backfillNotice(chat.blocked));
                 continue;
