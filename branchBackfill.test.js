@@ -122,7 +122,7 @@ function fixture({ manual = false, hooks = {}, root = 'A' } = {}) {
     };
     const api = createBranchBackfill(io);
     const scan = (mode = 'memories', interval = 4) => api.scan({ mode, interval });
-    const run = (plan, files = plan.branches.map(b => b.file)) => api.run(plan, new Set(files));
+    const run = (plan, files = plan.branches.map(b => b.file), progress) => api.run(plan, new Set(files), progress);
     const open = async file => { state.active = file; await distribution.attach(manual); return books[bound(file)]; };
     return Object.assign(state, { io, scan, run, open, bind, ref, bound });
 }
@@ -165,6 +165,17 @@ for (const manual of [false, true]) {
         assert.equal(await f.open('D'), undefined);
     });
 }
+
+test('each save says whether its result was reused from another branch', async () => {
+    const f = fixture();
+    const saves = [];
+    const result = await f.run(await f.scan(), undefined, event => {
+        if (event.type === 'done') saves.push(event.reused);
+    });
+    assert.equal(saves.length, result.completed);
+    assert.equal(saves.filter(Boolean).length, result.shared);
+    assert.equal(saves.filter(reused => reused === false).length, result.generated);
+});
 
 test('explicit links reach greeting-only descendants, unrelated greetings and changed swipe identities stay separate', async () => {
     const f = fixture();

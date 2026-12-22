@@ -541,7 +541,8 @@ export function createBranchBackfill(io) {
      * the others wait for that result. Reads, stages and saves of one branch run one at a
      * time. control.paused() stops new jobs and lets running ones finish. control.onJobs
      * gets the ordered job list before the first one. progress gets one event per job
-     * start, retry, save and failure, each with the running counts.
+     * start, retry, save and failure, each with the running counts; a save says whether
+     * its result was reused from another branch.
      */
     async function run(plan, selected, progress = () => {}, control = {}) {
         const included = plan.branches.filter(chat => !chat.blocked && selected.has(chat.file));
@@ -638,6 +639,8 @@ export function createBranchBackfill(io) {
                 return;
             }
             emit('start', job);
+            // Whether this job's result came from another branch's generation.
+            let reused = false;
             try {
                 if (op.kind === 'split') {
                     await exclusive(chat, () => commit(plan, chat, { data: structuredClone(chat.data) }, chat.sharedEnd));
@@ -657,8 +660,9 @@ export function createBranchBackfill(io) {
                     });
                     result.completed++;
                     if (hit) result.shared++;
+                    reused = hit;
                 }
-                emit('done', job);
+                emit('done', job, { reused });
             } catch (error) {
                 try {
                     guard(plan.root, plan.manual);

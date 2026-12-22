@@ -1057,11 +1057,149 @@ th > .stmb-sort-button { background: none; border: 0; padding: 0; text-align: in
 }
 
 .stmb-backfill-timeline {
-    max-height: 40vh;
-    overflow-y: auto;
     margin: 0.5em 0 0;
-    padding-inline-start: 2.5em;
     font-size: 0.9em;
+}
+
+/* The run's jobs as a branch tree, in the style of TimelinesPlus. */
+.stmb-backfill-tree {
+    max-height: 45vh;
+    overflow: auto;
+    padding: 10px 0;
+    border-radius: 8px;
+    background-color: var(--SmartThemeBlurTintColor, #221f1b);
+    overscroll-behavior: contain;
+}
+
+.stmb-backfill-board {
+    position: relative;
+    margin-inline: auto;
+}
+
+.stmb-backfill-wires {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+}
+
+.stmb-backfill-wires line {
+    stroke: var(--SmartThemeBorderColor, #8a8175);
+    stroke-width: 1.5;
+}
+
+.stmb-backfill-stop {
+    position: absolute;
+    width: 40px;
+    height: 34px;
+    padding: 0;
+    border: none;
+    background: none;
+    color: inherit;
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 2px;
+}
+
+.stmb-backfill-orb {
+    box-sizing: border-box;
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    border: 2px solid var(--SmartThemeBorderColor, #6d6458);
+    background-color: var(--SmartThemeBlurTintColor, #221f1b);
+    transition: background-color 150ms, box-shadow 150ms;
+}
+
+/* No memory here, only side prompts. */
+.stmb-backfill-orb.is-none {
+    width: 10px;
+    height: 10px;
+    margin-block: 5px;
+}
+
+.stmb-backfill-orb[data-state="partial"] {
+    background-image: linear-gradient(to top, var(--SmartThemeBodyColor, #d8d2c8) 50%, transparent 50%);
+}
+
+.stmb-backfill-orb[data-state="done"] {
+    background-color: var(--SmartThemeBodyColor, #d8d2c8);
+}
+
+.stmb-backfill-orb[data-state="running"] {
+    background-color: var(--SmartThemeQuoteColor, #c4a46a);
+    border-color: var(--SmartThemeBodyColor, #eee6da);
+    box-shadow: 0 0 0 4px color-mix(in srgb, var(--SmartThemeQuoteColor, #c4a46a) 25%, transparent), 0 0 14px var(--SmartThemeQuoteColor, #c4a46a);
+    animation: stmb-backfill-pulse 1.6s ease-in-out infinite;
+}
+
+.stmb-backfill-orb[data-state="failed"],
+.stmb-backfill-pip[data-state="failed"] {
+    background-color: var(--warning, #e5534b);
+    border-color: var(--warning, #e5534b);
+}
+
+.stmb-backfill-pips {
+    position: absolute;
+    left: calc(50% + 13px);
+    top: 1px;
+    display: flex;
+    flex-flow: column wrap;
+    gap: 2px;
+    height: 20px;
+}
+
+.stmb-backfill-pip {
+    box-sizing: border-box;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    border: 1px solid var(--SmartThemeBorderColor, #6d6458);
+}
+
+.stmb-backfill-pip[data-state="partial"],
+.stmb-backfill-pip[data-state="done"] {
+    background-color: var(--SmartThemeBodyColor, #d8d2c8);
+}
+
+.stmb-backfill-pip[data-state="running"] {
+    background-color: var(--SmartThemeQuoteColor, #c4a46a);
+    border-color: var(--SmartThemeQuoteColor, #c4a46a);
+}
+
+.stmb-backfill-num {
+    font-size: 10px;
+    line-height: 1;
+    opacity: 0.8;
+}
+
+.stmb-backfill-stop[data-state="running"] .stmb-backfill-num {
+    color: var(--SmartThemeQuoteColor, #c4a46a);
+    font-weight: bold;
+    opacity: 1;
+}
+
+.stmb-backfill-stop[aria-pressed="true"] .stmb-backfill-orb {
+    outline: 2px solid var(--SmartThemeQuoteColor, #c4a46a);
+    outline-offset: 2px;
+}
+
+.stmb-backfill-stopinfo:not(:empty) {
+    margin-top: 0.5em;
+}
+
+.stmb-backfill-stopinfo ul {
+    margin: 0.2em 0;
+    padding-inline-start: 1.4em;
+}
+
+@keyframes stmb-backfill-pulse {
+    50% { box-shadow: 0 0 0 6px color-mix(in srgb, var(--SmartThemeQuoteColor, #c4a46a) 15%, transparent), 0 0 20px var(--SmartThemeQuoteColor, #c4a46a); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .stmb-backfill-orb[data-state="running"] { animation: none; }
 }
 
 .stmb-backfill-job {
@@ -1069,17 +1207,13 @@ th > .stmb-sort-button { background: none; border: 0; padding: 0; text-align: in
     opacity: 0.6;
 }
 
-.stmb-backfill-job.current {
+.stmb-backfill-job.running {
     opacity: 1;
     font-weight: 600;
 }
 
 .stmb-backfill-job.done {
     opacity: 0.85;
-}
-
-.stmb-backfill-job.done::marker {
-    content: '✓ ';
 }
 
 .stmb-backfill-job.failed {
