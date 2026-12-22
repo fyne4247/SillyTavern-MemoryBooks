@@ -108,7 +108,7 @@ function backfillTree(parent, chats, jobs, describe) {
     board.style.width = width + 'px';
     board.style.height = height + 'px';
     // Keep the viewport independent of the current zoom, including on short trees.
-    wrap.style.height = `min(45vh, ${height}px)`;
+    wrap.style.height = height + 'px';
 
     const svg = document.createElementNS(SVG, 'svg');
     svg.setAttribute('class', 'stmb-backfill-wires');
@@ -190,6 +190,12 @@ function backfillTree(parent, chats, jobs, describe) {
     // A tall tree starts shrunk to its height, down to 60%, with the first lane in the middle.
     requestAnimationFrame(() => {
         if (!wrap.isConnected || !wrap.clientHeight) return;
+        // Reserve the horizontal scrollbar's actual layout space, even when it
+        // only appears after zooming. Overlay scrollbars take no space.
+        wrap.style.overflowX = 'scroll';
+        const scrollbarHeight = wrap.offsetHeight - wrap.clientHeight;
+        wrap.style.overflowX = '';
+        wrap.style.height = (height + scrollbarHeight) + 'px';
         if (height > wrap.clientHeight) setZoom(Math.max(0.6, wrap.clientHeight / height));
         if (wrap.scrollTop === 0) wrap.scrollTop = y(layout.root) * zoom - wrap.clientHeight / 2;
     });
@@ -784,7 +790,7 @@ export async function showBackfillPopup(engine, task, options) {
         if (result.unbound?.length) {
             add(details, 'p', tr('STMemoryBooks_Backfill_Unbound', 'Open these chats to bind their new books: {{chats}}', { chats: result.unbound.join(', ') }));
         }
-        offerRetries(carried, !result.stopped && !result.paused);
+        offerRetries(carried, !result.stopped);
     }
 
     function offerRetries(carried, allowed) {

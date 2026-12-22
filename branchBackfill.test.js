@@ -1073,3 +1073,55 @@ test('retry waits for the failed chat’s running side prompt to finish before u
     assert.equal(firstB, 1);
     assert.ok(done.slice(firstB, done.findIndex(job => job[0] === 'A' && job[1] === 'memory')).every(job => job[0] === 'B'));
 });
+
+test('a retry starts in an idle chat slot while another chat is still running', { timeout: 2000 }, async () => {
+    let releaseD, startedD, failedA, restartedA, releaseA, completedD;
+    const dRunning = new Promise(resolve => { startedD = resolve; });
+    const dGate = new Promise(resolve => { releaseD = resolve; });
+    const aFailed = new Promise(resolve => { failedA = resolve; });
+    const aRestarted = new Promise(resolve => { restartedA = resolve; });
+    const aGate = new Promise(resolve => { releaseA = resolve; });
+    const dCompleted = new Promise(resolve => { completedD = resolve; });
+    let first = true;
+    let dReleased = false;
+    const f = fixture({ hooks: { generate: async (_, chat) => {
+        if (chat.file === 'D') {
+            startedD();
+            await dGate;
+        } else if (first) {
+            first = false;
+            throw Error('A down');
+        } else {
+            restartedA();
+            await aGate;
+        }
+    } } });
+    f.meta.D.main_chat = 'A';
+    f.limits = { chats: 2 };
+    const control = {};
+    let finished = false;
+    const run = createBranchBackfill(f.io).run(await f.scan(), new Set(['A', 'D']), event => {
+        if (event.type === 'failed') failedA();
+        if (event.type === 'done' && event.file === 'D' && event.op.end === f.chats.D.length - 1) completedD();
+    }, control).then(result => {
+        finished = true;
+        return result;
+    });
+    await Promise.all([dRunning, aFailed]);
+    // Let A's failed pass drain into its idle worker without releasing D.
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(control.retry('A'), true);
+    await aRestarted;
+    assert.equal(dReleased, false);
+    assert.equal(finished, false);
+    dReleased = true;
+    releaseD();
+    await dCompleted;
+    // The remaining original chat finished, but the retry is still running.
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(finished, false);
+    releaseA();
+    const result = await run;
+    assert.deepEqual(result.failed, []);
+    assert.equal(result.completed, result.total);
+});

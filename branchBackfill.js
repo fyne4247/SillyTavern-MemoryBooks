@@ -765,6 +765,11 @@ export function createBranchBackfill(io) {
         // A changed chat or book needs a new scan, so only the end of the run can retry it.
         const retries = new Set();
         const running = new Set();
+        let available = deferred();
+        const wakeWorkers = () => {
+            available.resolve();
+            available = deferred();
+        };
         let finished = false;
         control.retry = file => {
             const chat = included.find(item => item.file === file);
@@ -779,11 +784,25 @@ export function createBranchBackfill(io) {
             }
             retries.add(chat);
             // Rejoin the same bounded queue, after this pass has drained.
-            if (!running.has(chat)) order.push(chat);
+            if (!running.has(chat)) {
+                order.push(chat);
+                wakeWorkers();
+            }
             return true;
         };
         await Promise.all(Array.from({ length: Math.min(chatLimit, order.length) }, async () => {
-            while (order.length) {
+            while (!finished) {
+                if (!order.length) {
+                    // Idle slots remain available for retries while another chat runs.
+                    // Close admission only once every queued or running pass has drained.
+                    if (!running.size) {
+                        finished = true;
+                        wakeWorkers();
+                        return;
+                    }
+                    await available.promise;
+                    continue;
+                }
                 const chat = order.shift();
                 if (retries.delete(chat)) {
                     // A pause or stop may have arrived while this retry was queued.
@@ -808,6 +827,7 @@ export function createBranchBackfill(io) {
                 } finally {
                     running.delete(chat);
                     if (retries.has(chat)) order.push(chat);
+                    wakeWorkers();
                 }
             }
         }));

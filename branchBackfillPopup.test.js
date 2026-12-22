@@ -152,8 +152,9 @@ for (const outcome of ['success', 'failure', 'pause', 'stop']) {
         assert.equal(f.root().find(el => el.tag === 'progress').value, record.done);
         const other = f.root().find(el => el.tag === 'p' && el.textContent.startsWith('B ·'));
         assert.ok(other);
-        if (outcome === 'pause' || outcome === 'stop') {
-            assert.equal(record.reason, outcome === 'pause' ? 'paused' : 'stopped');
+        if (outcome === 'pause') assert.equal(record.reason, 'paused');
+        if (outcome === 'stop') {
+            assert.equal(record.reason, 'stopped');
             assert.equal(f.button('Retry failed'), undefined);
             assert.equal(f.button('Retry'), undefined);
             // A failed point in the final tree must not expose a dead Retry action.
@@ -162,6 +163,11 @@ for (const outcome of ['success', 'failure', 'pause', 'stop']) {
         } else {
             const retryOther = other.find(el => el.tag === 'button' && el.textContent === 'Retry');
             assert.ok(retryOther);
+            assert.ok(f.button('Retry failed'));
+            if (outcome === 'pause') {
+                f.root().find(el => el.className === 'stmb-backfill-stop' && el.dataset.state === 'failed').click();
+                assert.ok(f.root().find(el => el.className?.includes('stmb-backfill-retry')));
+            }
             recorded = f.waitRecord();
             retryOther.click();
             await recorded;
