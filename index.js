@@ -63,7 +63,7 @@ import {
 } from "./addlore.js";
 import { autoCreateLorebook } from "./autocreate.js";
 import { createBranchCatchup } from "./branchCatchup.js";
-import { backfillChatsAtOnce, backfillMemoryRetries, backfillSidePromptsAtOnce, createBackfillRuntime } from "./branchBackfillRuntime.js";
+import { backfillChatsAtOnce, backfillMemoryRetries, backfillSettingNumber, backfillSidePromptsAtOnce, createBackfillRuntime } from "./branchBackfillRuntime.js";
 import { isRetryableError } from "./memoryRetryPolicy.js";
 import { findStoredBookName } from "./storedLorebookLookup.js";
 import { backfillNotice, renderPausedBackfillRow, showBackfillPopup } from "./branchBackfillPopup.js";
@@ -620,12 +620,9 @@ function backfillSettings(moduleSettings) {
 }
 
 // Stores the changed values, each clamped to its range, and returns what was stored.
-// A value that is not a number keeps the stored one. Takes effect from the next run.
+// An empty field or a value that is not a number keeps the stored one. Takes effect from the next run.
 function saveBackfillSettings(moduleSettings, patch) {
-  const number = (value, key) => {
-    const parsed = Math.floor(Number(value));
-    return Number.isFinite(parsed) ? parsed : moduleSettings[key];
-  };
+  const number = (value, key) => backfillSettingNumber(value, moduleSettings[key]);
   if ("bindClosed" in patch) moduleSettings.backfillBindClosedChats = !!patch.bindClosed;
   if ("memoryRetries" in patch) {
     moduleSettings.backfillMemoryRetries = backfillMemoryRetries({

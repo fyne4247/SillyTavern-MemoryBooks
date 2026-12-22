@@ -87,6 +87,13 @@ export function backfillSidePromptsAtOnce(settings) {
     return Number.isFinite(value) ? clampInt(value, 1, 10) : 1;
 }
 
+/** A number typed into a backfill setting. Empty, blank or not a number keeps the stored value. */
+export function backfillSettingNumber(value, stored) {
+    if (value == null || String(value).trim() === '') return stored;
+    const parsed = Math.floor(Number(value));
+    return Number.isFinite(parsed) ? parsed : stored;
+}
+
 function modelIdentity({ api, model, temperature, connectionProfileId, reverseProxy }) {
     return { api, model, temperature, connectionProfileId, reverseProxy: !!reverseProxy };
 }

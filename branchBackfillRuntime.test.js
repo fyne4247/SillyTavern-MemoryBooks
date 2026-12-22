@@ -553,3 +553,12 @@ test('backfill runs side prompts one at a time per chat by default, apart from t
     settings.moduleSettings.backfillSidePromptsAtOnce = 2;
     assert.deepEqual({ ...engineIo.limits() }, { chats: 3, sidePrompts: 2 });
 });
+
+test('an emptied or invalid backfill setting field keeps the stored value', () => {
+    const deps = {};
+    loadModule('branchBackfillRuntime.js', deps, 'backfillSettingNumber');
+    for (const value of ['', '   ', null, undefined, 'x']) assert.equal(deps.backfillSettingNumber(value, 4), 4);
+    assert.equal(deps.backfillSettingNumber('0', 4), 0);
+    assert.equal(deps.backfillSettingNumber('2.7', 4), 2);
+    assert.equal(deps.backfillSettingNumber(3, 4), 3);
+});
