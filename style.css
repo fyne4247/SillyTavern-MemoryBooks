@@ -1061,19 +1061,37 @@ th > .stmb-sort-button { background: none; border: 0; padding: 0; text-align: in
     font-size: 0.9em;
 }
 
-/* The run's jobs as a branch tree, in the style of TimelinesPlus. */
+/* The run's jobs as a branch tree, left to right, in the style of TimelinesPlus. */
+.stmb-backfill-treetools {
+    display: flex;
+    justify-content: flex-end;
+    gap: 4px;
+    margin-bottom: 4px;
+}
+
+.stmb-backfill .stmb-backfill-tool {
+    margin: 0;
+    padding: 4px 8px;
+    min-width: 0;
+    min-height: 0;
+}
+
 .stmb-backfill-tree {
     max-height: 45vh;
     overflow: auto;
-    padding: 10px 0;
     border-radius: 8px;
     background-color: var(--SmartThemeBlurTintColor, #221f1b);
     overscroll-behavior: contain;
+    cursor: grab;
+    user-select: none;
+}
+
+.stmb-backfill-tree.is-dragging {
+    cursor: grabbing;
 }
 
 .stmb-backfill-board {
     position: relative;
-    margin-inline: auto;
 }
 
 .stmb-backfill-wires {
@@ -1082,41 +1100,71 @@ th > .stmb-sort-button { background: none; border: 0; padding: 0; text-align: in
     pointer-events: none;
 }
 
-.stmb-backfill-wires line {
+.stmb-backfill-wires line,
+.stmb-backfill-wires path {
+    fill: none;
     stroke: var(--SmartThemeBorderColor, #8a8175);
-    stroke-width: 1.5;
+    stroke-width: 2;
 }
 
-.stmb-backfill-stop {
+/* History that was saved before this run. */
+.stmb-backfill-wires line.is-saved {
+    stroke-dasharray: 3 4;
+    opacity: 0.5;
+}
+
+/* Points sit with the circle's centre on their place. */
+.stmb-backfill-stop,
+.stmb-backfill-origin {
     position: absolute;
-    width: 40px;
-    height: 34px;
-    padding: 0;
+    width: 44px;
+    margin: -21px 0 0 -22px;
+    padding: 2px 0;
     border: none;
+    border-radius: 6px;
     background: none;
     color: inherit;
-    cursor: pointer;
     display: flex;
     flex-direction: column;
     align-items: center;
     gap: 2px;
 }
 
+.stmb-backfill-stop {
+    cursor: pointer;
+}
+
+.stmb-backfill-origin {
+    pointer-events: none;
+}
+
+.stmb-backfill-origin::after {
+    content: '';
+    order: 1;
+    box-sizing: border-box;
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    background-color: var(--SmartThemeBorderColor, #8a8175);
+}
+
+.stmb-backfill-stop[aria-pressed="true"] {
+    background-color: color-mix(in srgb, var(--SmartThemeQuoteColor, #c4a46a) 25%, transparent);
+}
+
 .stmb-backfill-orb {
     box-sizing: border-box;
-    width: 20px;
-    height: 20px;
+    width: 14px;
+    height: 14px;
     border-radius: 50%;
-    border: 2px solid var(--SmartThemeBorderColor, #6d6458);
+    border: 2px solid var(--SmartThemeBorderColor, #8a8175);
     background-color: var(--SmartThemeBlurTintColor, #221f1b);
-    transition: background-color 150ms, box-shadow 150ms;
+    transition: background-color 150ms, border-color 150ms;
 }
 
 /* No memory here, only side prompts. */
 .stmb-backfill-orb.is-none {
-    width: 10px;
-    height: 10px;
-    margin-block: 5px;
+    border-style: dashed;
 }
 
 .stmb-backfill-orb[data-state="partial"] {
@@ -1129,8 +1177,7 @@ th > .stmb-sort-button { background: none; border: 0; padding: 0; text-align: in
 
 .stmb-backfill-orb[data-state="running"] {
     background-color: var(--SmartThemeQuoteColor, #c4a46a);
-    border-color: var(--SmartThemeBodyColor, #eee6da);
-    box-shadow: 0 0 0 4px color-mix(in srgb, var(--SmartThemeQuoteColor, #c4a46a) 25%, transparent), 0 0 14px var(--SmartThemeQuoteColor, #c4a46a);
+    border-color: var(--SmartThemeQuoteColor, #c4a46a);
     animation: stmb-backfill-pulse 1.6s ease-in-out infinite;
 }
 
@@ -1141,13 +1188,12 @@ th > .stmb-sort-button { background: none; border: 0; padding: 0; text-align: in
 }
 
 .stmb-backfill-pips {
-    position: absolute;
-    left: calc(50% + 13px);
-    top: 1px;
     display: flex;
-    flex-flow: column wrap;
+    flex-wrap: wrap;
+    justify-content: center;
     gap: 2px;
-    height: 20px;
+    width: 40px;
+    min-height: 6px;
 }
 
 .stmb-backfill-pip {
@@ -1155,7 +1201,7 @@ th > .stmb-sort-button { background: none; border: 0; padding: 0; text-align: in
     width: 6px;
     height: 6px;
     border-radius: 50%;
-    border: 1px solid var(--SmartThemeBorderColor, #6d6458);
+    border: 1px solid var(--SmartThemeBorderColor, #8a8175);
 }
 
 .stmb-backfill-pip[data-state="partial"],
@@ -1180,11 +1226,6 @@ th > .stmb-sort-button { background: none; border: 0; padding: 0; text-align: in
     opacity: 1;
 }
 
-.stmb-backfill-stop[aria-pressed="true"] .stmb-backfill-orb {
-    outline: 2px solid var(--SmartThemeQuoteColor, #c4a46a);
-    outline-offset: 2px;
-}
-
 .stmb-backfill-stopinfo:not(:empty) {
     margin-top: 0.5em;
 }
@@ -1194,8 +1235,16 @@ th > .stmb-sort-button { background: none; border: 0; padding: 0; text-align: in
     padding-inline-start: 1.4em;
 }
 
+.stmb-backfill .stmb-backfill-retry {
+    display: inline-flex;
+    margin: 0 0 0 0.5em;
+    padding: 1px 8px;
+    min-height: 0;
+    font-size: 0.9em;
+}
+
 @keyframes stmb-backfill-pulse {
-    50% { box-shadow: 0 0 0 6px color-mix(in srgb, var(--SmartThemeQuoteColor, #c4a46a) 15%, transparent), 0 0 20px var(--SmartThemeQuoteColor, #c4a46a); }
+    50% { opacity: 0.55; }
 }
 
 @media (prefers-reduced-motion: reduce) {

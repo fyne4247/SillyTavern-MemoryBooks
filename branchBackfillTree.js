@@ -55,15 +55,20 @@ function assignLanes(root) {
 }
 
 /**
- * Lay out a backfill's jobs as a branch tree, one stop per place where work happens.
- * A stop is the range end reached by one set of chats that still share that history,
- * so a range several branches need is drawn once, on their shared trunk.
+ * Lay out a backfill's jobs as a branch tree that reads left to right, one stop per place
+ * where work happens. A stop is the range end reached by one set of chats that still share
+ * that history, so a range several branches need is drawn once, on their shared trunk.
  *
  * chats: [{ file, messages }] in plan order. jobs: [{ file, kind, start, end, title }],
- * indexed as the run indexes them. Returns lanes (file -> column of its own line), stops in row order
- * (key, row, lane, end, files that work there, units: one per predicted generation,
- * each with the job indexes it feeds), edges between the stops of each chat, and the
- * number of columns and rows.
+ * indexed as the run indexes them. Returns:
+ * - lanes: file -> lane of its own line; laneCount: how many lanes.
+ * - root: the lane of message 0, where every chat starts.
+ * - stops in message order: key, lane, at (message), end (null for a copy), files that
+ *   work there, units (one per predicted generation, each with the job indexes it feeds).
+ * - segments: { lane, from, to, work } the stretch of history each lane draws. work is
+ *   the first message with work to do; before it, the history is already saved.
+ * - forks: { from, to, at } where a lane leaves its parent's lane, at the last shared message.
+ * - marks: every message that has a place on the axis, in order.
  */
 export function layoutBackfillTree(chats, jobs) {
     const byFile = new Map(chats.map(chat => [chat.file, chat]));
@@ -77,9 +82,10 @@ export function layoutBackfillTree(chats, jobs) {
         if (!cache.has(key)) cache.set(key, sharedMessageCount(byFile.get(a).messages, byFile.get(b).messages));
         return cache.get(key);
     };
+    const last = file => Math.max(0, byFile.get(file).messages.length - 1);
     const tree = planned.length ? forkTree(planned, shared, file => byFile.get(file).messages.length) : null;
     const { laneOf, columns } = tree ? assignLanes(tree) : { laneOf: new Map(), columns: 0 };
-    // Every set of chats that shares a stretch of history has one column.
+    // Every set of chats that shares a stretch of history has one lane.
     const laneOfFamily = new Map([...laneOf].map(([node, lane]) => [[...node.files].sort().join('\n'), lane]));
     const lanes = new Map([...laneOf].filter(([node]) => node.files.length === 1).map(([node, lane]) => [node.files[0], lane]));
     const order = [...planned].sort((a, b) => lanes.get(a) - lanes.get(b));
@@ -93,8 +99,9 @@ export function layoutBackfillTree(chats, jobs) {
         const key = split ? 'split\n' + job.file : family.join('\n') + '\n' + job.end;
         let stop = stops.get(key);
         if (!stop) {
-            const lane = laneOfFamily.get([...family].sort().join('\n'));
-            stop = { key, lane, end: split ? null : job.end, split, family, files: [], units: [] };
+            const lane = laneOfFamily.get([...family].sort().join('\n')) ?? lanes.get(job.file);
+            // A copy with no range of its own sits at the end of its chat.
+            stop = { key, lane, at: split ? last(job.file) : job.end, end: split ? null : job.end, split, family, files: [], units: [] };
             stops.set(key, stop);
         }
         if (!stop.files.includes(job.file)) stop.files.push(job.file);
@@ -106,31 +113,46 @@ export function layoutBackfillTree(chats, jobs) {
         }
         unit.jobs.push(index);
     });
-
-    // Rows follow range ends; copies with no range go last.
-    const ends = [...new Set([...stops.values()].filter(s => !s.split).map(s => s.end))].sort((a, b) => a - b);
     const list = [...stops.values()];
     for (const stop of list) {
-        stop.row = stop.split ? ends.length : ends.indexOf(stop.end);
         stop.files.sort((a, b) => lanes.get(a) - lanes.get(b));
         // Memories first, then side prompts by name.
         stop.units.sort((a, b) => Number(a.kind !== 'memory') - Number(b.kind !== 'memory') || a.title.localeCompare(b.title));
     }
-    list.sort((a, b) => a.row - b.row || a.lane - b.lane);
+    list.sort((a, b) => a.at - b.at || a.lane - b.lane);
 
-    const edges = [];
-    const seen = new Set();
-    for (const file of order) {
-        const path = list.filter(stop => stop.files.includes(file));
-        for (let i = 1; i < path.length; i++) {
-            const key = path[i - 1].key + '\n\n' + path[i].key;
-            if (seen.has(key)) continue;
-            seen.add(key);
-            edges.push({ from: path[i - 1].key, to: path[i].key });
-        }
+    // Each family draws its stretch: from where it leaves its parent to where it splits or ends.
+    const segments = [];
+    const forks = [];
+    const walk = (node, parent) => {
+        const lane = laneOf.get(node);
+        const from = parent ? Math.max(0, parent.fork - 1) : 0;
+        const to = node.children.length ? Math.max(from, node.fork - 1) : Math.max(from, ...node.files.map(last));
+        const starts = list.filter(stop => stop.lane === lane && stop.at > from && stop.at <= to)
+            .flatMap(stop => stop.units.map(unit => unit.start ?? stop.at));
+        const work = starts.length ? Math.max(from, Math.min(...starts)) : to;
+        segments.push({ lane, from, to, work });
+        if (parent && laneOf.get(parent) !== lane) forks.push({ from: laneOf.get(parent), to: lane, at: from });
+        for (const child of node.children) walk(child, node);
+    };
+    if (tree) walk(tree, null);
+    const marks = [...new Set([0, ...list.map(stop => stop.at), ...segments.flatMap(s => [s.from, s.to])])].sort((a, b) => a - b);
+    return { lanes, laneCount: columns, root: tree ? laneOf.get(tree) : 0, stops: list, segments, forks, marks };
+}
+
+/**
+ * Horizontal places for the marks: proportional to the message number, but never closer
+ * than gap, so close range ends do not overlap. Returns message -> x.
+ */
+export function placeMarks(marks, { scale, gap, start = 0 }) {
+    const at = new Map();
+    let previous = -Infinity;
+    for (const mark of marks) {
+        const x = Math.max(start + mark * scale, previous + gap);
+        at.set(mark, x);
+        previous = x;
     }
-    const rows = list.length ? Math.max(...list.map(stop => stop.row)) + 1 : 0;
-    return { lanes, stops: list, edges, columns, rows };
+    return at;
 }
 
 /** One state for several jobs: failed beats running beats waiting; done only when all are. */

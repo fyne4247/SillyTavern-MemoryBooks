@@ -5,7 +5,7 @@ import { Popup, POPUP_TYPE, POPUP_RESULT } from '../../../popup.js';
 import { tr } from './i18nHelpers.js';
 import { markStmbPopup } from './utils.js';
 import { clearPausedBackfill, recordBackfillRun } from './branchBackfillResume.js';
-import { layoutBackfillTree, combinedState } from './branchBackfillTree.js';
+import { layoutBackfillTree, combinedState, placeMarks } from './branchBackfillTree.js';
 
 export function backfillNotice(reason) {
     switch (reason) {
@@ -70,78 +70,194 @@ function stateText(state, reused) {
 }
 
 const SVG = 'http://www.w3.org/2000/svg';
-const TREE_COL = 46;
-const TREE_ROW = 40;
+// Pixels per message, the least room between two points, between lanes, and around the board.
+const TREE_SCALE = 5;
+const TREE_GAP = 46;
+const TREE_LANE = 56;
+const TREE_PAD = 28;
+// The fork wire's run from the parent's lane to its own.
+const TREE_FORK = 20;
+const ZOOM_MIN = 0.25;
+const ZOOM_MAX = 2;
 
 /**
- * The run's jobs as a branch tree: one point where work happens, on the trunk the
- * chats still share, so a range several branches need appears once. A point's ring
- * is its memory and the small dots beside it are its side prompts. Selecting a point
- * lists its jobs below the tree. update(index, state) recolours the job's point.
+ * The run's jobs as a branch tree, left to right from message 0: one point where work
+ * happens, on the lane the chats still share, so a range several branches need appears
+ * once. Each point's circle is its memory (dashed with side prompts only) and the dots
+ * under it are its side prompts. Selecting a point lists its jobs below the tree; a failed
+ * chat there can be tried again. update(index, state) recolours the job's point.
+ * describe: { retry(attempt) -> text, retryChat(file) -> whether it starts again }.
  */
 function backfillTree(parent, chats, jobs, describe) {
     const layout = layoutBackfillTree(chats, jobs);
     const states = jobs.map(() => ({ state: 'pending', reused: false, retry: null }));
+    const tools = add(parent, 'div', '', 'stmb-backfill-treetools');
     const wrap = add(parent, 'div', '', 'stmb-backfill-tree');
     wrap.setAttribute('role', 'group');
     wrap.setAttribute('aria-label', tr('STMemoryBooks_Backfill_Timeline', 'Backfill jobs'));
     const board = add(wrap, 'div', '', 'stmb-backfill-board');
-    const width = 48 + Math.max(0, layout.columns - 1) * TREE_COL;
-    const height = layout.rows * TREE_ROW + 8;
-    board.style.width = width + 'px';
-    board.style.height = height + 'px';
     const info = add(parent, 'div', '', 'stmb-backfill-stopinfo');
     info.setAttribute('aria-live', 'polite');
-    const x = stop => 24 + stop.lane * TREE_COL;
-    const y = stop => stop.row * TREE_ROW + 12;
+
+    const xs = placeMarks(layout.marks, { scale: TREE_SCALE, gap: TREE_GAP, start: TREE_PAD });
+    const x = at => xs.get(at) ?? TREE_PAD;
+    const y = lane => TREE_PAD + lane * TREE_LANE;
+    const width = Math.max(...xs.values(), TREE_PAD) + TREE_PAD + 24;
+    const height = TREE_PAD * 2 + Math.max(0, layout.laneCount - 1) * TREE_LANE + 16;
+    board.style.width = width + 'px';
+    board.style.height = height + 'px';
+
     const svg = document.createElementNS(SVG, 'svg');
     svg.setAttribute('class', 'stmb-backfill-wires');
     svg.setAttribute('width', String(width));
     svg.setAttribute('height', String(height));
     svg.setAttribute('aria-hidden', 'true');
-    const byKey = new Map(layout.stops.map(stop => [stop.key, stop]));
-    for (const edge of layout.edges) {
-        const from = byKey.get(edge.from);
-        const to = byKey.get(edge.to);
-        const line = document.createElementNS(SVG, 'line');
-        line.setAttribute('x1', String(x(from)));
-        line.setAttribute('y1', String(y(from)));
-        line.setAttribute('x2', String(x(to)));
-        line.setAttribute('y2', String(y(to)));
-        svg.append(line);
+    const line = (x1, y1, x2, y2, className = '') => {
+        if (x2 <= x1 && y1 === y2) return;
+        const element = document.createElementNS(SVG, 'line');
+        element.setAttribute('x1', String(x1));
+        element.setAttribute('y1', String(y1));
+        element.setAttribute('x2', String(x2));
+        element.setAttribute('y2', String(y2));
+        if (className) element.setAttribute('class', className);
+        svg.append(element);
+    };
+    // A lane that leaves another starts after its fork wire; history already saved is faint.
+    for (const segment of layout.segments) {
+        const forked = layout.forks.some(fork => fork.to === segment.lane && fork.at === segment.from);
+        const from = x(segment.from) + (forked ? TREE_FORK : 0);
+        const work = Math.max(from, x(segment.work));
+        const lane = y(segment.lane);
+        line(from, lane, work, lane, 'is-saved');
+        line(work, lane, x(segment.to), lane);
+    }
+    for (const fork of layout.forks) {
+        const path = document.createElementNS(SVG, 'path');
+        const x0 = x(fork.at);
+        const y0 = y(fork.from);
+        const y1 = y(fork.to);
+        path.setAttribute('d', `M ${x0} ${y0} C ${x0 + TREE_FORK / 2} ${y0}, ${x0 + TREE_FORK / 2} ${y1}, ${x0 + TREE_FORK} ${y1}`);
+        svg.append(path);
     }
     board.append(svg);
+    // Message 0, where every chat starts.
+    const origin = add(board, 'span', '', 'stmb-backfill-origin');
+    origin.style.left = x(0) + 'px';
+    origin.style.top = y(layout.root) + 'px';
+    add(origin, 'span', '0', 'stmb-backfill-num');
+
     const stopOf = new Map();
     const views = new Map();
     let selected = null;
-    // Keep the running work in view until the person scrolls or selects a point.
+    // Keep the running work in view until the person moves the tree or selects a point.
     let follow = true;
     const stopFollowing = () => { follow = false; };
-    for (const type of ['wheel', 'touchstart', 'pointerdown', 'keydown']) wrap.addEventListener(type, stopFollowing, { passive: true });
-    function followRunning() {
+    for (const type of ['wheel', 'touchstart', 'keydown']) wrap.addEventListener(type, stopFollowing, { passive: true });
+
+    let zoom = 1;
+    function setZoom(next, center) {
+        const value = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, next));
+        if (value === zoom) return;
+        // Keep the point under the pointer, or the middle, where it is.
+        const box = wrap.getBoundingClientRect();
+        const cx = center ? center.x - box.left : wrap.clientWidth / 2;
+        const cy = center ? center.y - box.top : wrap.clientHeight / 2;
+        const bx = (wrap.scrollLeft + cx) / zoom;
+        const by = (wrap.scrollTop + cy) / zoom;
+        zoom = value;
+        board.style.zoom = String(zoom);
+        wrap.scrollLeft = bx * zoom - cx;
+        wrap.scrollTop = by * zoom - cy;
+    }
+    const fit = () => {
+        setZoom(Math.min(1, wrap.clientWidth / width, wrap.clientHeight / height));
+        wrap.scrollLeft = 0;
+        wrap.scrollTop = 0;
+    };
+    const tool = (icon, label, action) => {
+        const element = add(tools, 'button', '', 'menu_button stmb-backfill-tool fa-solid ' + icon);
+        element.type = 'button';
+        element.title = label;
+        element.setAttribute('aria-label', label);
+        element.addEventListener('click', action);
+        return element;
+    };
+    // A tall tree starts shrunk to its height, down to 60%, with the first lane in the middle.
+    requestAnimationFrame(() => {
+        if (!wrap.isConnected || !wrap.clientHeight) return;
+        if (height > wrap.clientHeight) setZoom(Math.max(0.6, wrap.clientHeight / height));
+        if (wrap.scrollTop === 0) wrap.scrollTop = y(layout.root) * zoom - wrap.clientHeight / 2;
+    });
+    tool('fa-magnifying-glass-minus', tr('STMemoryBooks_Backfill_ZoomOut', 'Zoom out'), () => { follow = false; setZoom(zoom / 1.25); });
+    tool('fa-magnifying-glass-plus', tr('STMemoryBooks_Backfill_ZoomIn', 'Zoom in'), () => { follow = false; setZoom(zoom * 1.25); });
+    tool('fa-expand', tr('STMemoryBooks_Backfill_Fit', 'Show the whole tree'), () => { follow = false; fit(); });
+    tool('fa-location-crosshairs', tr('STMemoryBooks_Backfill_ShowRunning', 'Show running jobs'), () => {
+        follow = true;
+        followRunning(true);
+    });
+    // Ctrl and the wheel, or a trackpad pinch, zoom; a drag on the board pans.
+    wrap.addEventListener('wheel', event => {
+        if (!event.ctrlKey && !event.metaKey) return;
+        event.preventDefault();
+        setZoom(zoom * Math.exp(-event.deltaY / 300), { x: event.clientX, y: event.clientY });
+    }, { passive: false });
+    let drag = null;
+    let dragged = false;
+    wrap.addEventListener('pointerdown', event => {
+        if (event.button !== 0 || event.pointerType === 'touch') return;
+        drag = { x: event.clientX, y: event.clientY, left: wrap.scrollLeft, top: wrap.scrollTop, id: event.pointerId };
+        dragged = false;
+    });
+    wrap.addEventListener('pointermove', event => {
+        if (!drag || event.pointerId !== drag.id) return;
+        const dx = event.clientX - drag.x;
+        const dy = event.clientY - drag.y;
+        if (!dragged && Math.hypot(dx, dy) < 4) return;
+        if (!dragged) {
+            dragged = true;
+            follow = false;
+            wrap.setPointerCapture(drag.id);
+            wrap.classList.add('is-dragging');
+        }
+        wrap.scrollLeft = drag.left - dx;
+        wrap.scrollTop = drag.top - dy;
+    });
+    const endDrag = () => {
+        drag = null;
+        wrap.classList.remove('is-dragging');
+    };
+    wrap.addEventListener('pointerup', endDrag);
+    wrap.addEventListener('pointercancel', endDrag);
+
+    function followRunning(always = false) {
         const first = layout.stops.find(stop => stop.units.some(unit => unit.jobs.some(i => states[i].state === 'running')));
         if (!first) return;
         const box = wrap.getBoundingClientRect();
         const point = views.get(first).element.getBoundingClientRect();
         // Scroll the tree only, never the dialog, and only when the point is out of view.
-        if (point.top < box.top || point.bottom > box.bottom) wrap.scrollTop += point.top - box.top - wrap.clientHeight / 3;
-        if (point.left < box.left || point.right > box.right) wrap.scrollLeft += point.left - box.left - wrap.clientWidth / 2;
+        if (always || point.left < box.left || point.right > box.right) wrap.scrollLeft += point.left - box.left - wrap.clientWidth / 3;
+        if (always || point.top < box.top || point.bottom > box.bottom) wrap.scrollTop += point.top - box.top - wrap.clientHeight / 2;
     }
     const unitState = unit => combinedState(unit.jobs.map(i => states[i].state));
     const unitLabel = unit => (unit.kind === 'split' ? backfillJobLabel(unit) : backfillJobLabel(unit) + ' · ' + unit.start + '–' + unit.end);
     for (const stop of layout.stops) {
         const element = add(board, 'button', '', 'stmb-backfill-stop');
         element.type = 'button';
-        element.style.left = (x(stop) - 20) + 'px';
-        element.style.top = (y(stop) - 10) + 'px';
+        element.style.left = x(stop.at) + 'px';
+        element.style.top = y(stop.lane) + 'px';
+        add(element, 'span', stop.split ? '⧉' : String(stop.end), 'stmb-backfill-num');
         const memory = stop.units.find(unit => unit.kind !== 'report');
         const orb = add(element, 'span', '', 'stmb-backfill-orb' + (memory ? '' : ' is-none'));
         const pips = add(element, 'span', '', 'stmb-backfill-pips');
         const pipFor = new Map(stop.units.filter(unit => unit !== memory).map(unit => [unit, add(pips, 'span', '', 'stmb-backfill-pip')]));
-        add(element, 'span', stop.split ? '⧉' : String(stop.end), 'stmb-backfill-num');
         views.set(stop, { element, orb, memory, pipFor });
         for (const unit of stop.units) for (const index of unit.jobs) stopOf.set(index, stop);
         element.addEventListener('click', () => {
+            // The end of a drag is not a click.
+            if (dragged) {
+                dragged = false;
+                return;
+            }
             follow = false;
             const was = selected;
             selected = was === stop ? null : stop;
@@ -171,6 +287,17 @@ function backfillTree(parent, chats, jobs, describe) {
         element.title = label;
     }
 
+    // One button per failed chat: it runs that chat's remaining jobs again.
+    function retryButton(parentItem, file) {
+        const element = add(parentItem, 'button', tr('STMemoryBooks_Jobs_Retry', 'Retry'), 'menu_button stmb-backfill-retry');
+        element.type = 'button';
+        element.title = tr('STMemoryBooks_Backfill_RetryChatHelp', 'Run the jobs of this chat that are not saved yet again. Saved entries are kept.');
+        element.addEventListener('click', () => {
+            element.disabled = true;
+            if (!describe.retryChat?.(file)) element.disabled = false;
+        });
+    }
+
     // With nothing selected, list what runs now: one line per generation, any retry noted.
     function showRunning() {
         const lines = [];
@@ -198,16 +325,21 @@ function backfillTree(parent, chats, jobs, describe) {
         const list = add(info, 'ul');
         for (const unit of selected.units) {
             const item = add(list, 'li', unitLabel(unit));
-            // Chats with the same state share a line, so a wide family stays short.
+            // Chats with the same state share a line, so a wide family stays short; a failed chat has its own.
             const groups = new Map();
             for (const index of unit.jobs) {
                 const { state, reused, retry } = states[index];
+                const file = jobs[index].file;
                 const text = stateText(state, reused) + (retry ? ' · ' + describe.retry(retry) : '');
-                if (!groups.has(text)) groups.set(text, { state, files: [] });
-                groups.get(text).files.push(jobs[index].file);
+                const key = state === 'failed' ? text + '\n' + file : text;
+                if (!groups.has(key)) groups.set(key, { text, state, files: [] });
+                groups.get(key).files.push(file);
             }
             const chats = add(item, 'ul');
-            for (const [text, { state, files }] of groups) add(chats, 'li', text + ' · ' + files.join(', '), 'stmb-backfill-job ' + state);
+            for (const { text, state, files } of groups.values()) {
+                const line = add(chats, 'li', text + ' · ' + files.join(', '), 'stmb-backfill-job ' + state);
+                if (state === 'failed') retryButton(line, files[0]);
+            }
         }
     }
 
@@ -222,6 +354,10 @@ function backfillTree(parent, chats, jobs, describe) {
             paint(stop);
             if (!selected || stop === selected) showInfo();
             if (follow) followRunning();
+        },
+        /** The job indexes of one chat in a state. */
+        indexes(file, state) {
+            return jobs.map((job, i) => i).filter(i => jobs[i].file === file && states[i].state === state);
         },
     };
 }
@@ -356,6 +492,8 @@ export async function showBackfillPopup(engine, task, options) {
     pause.hidden = true;
     // After a run with failed chats: scan again and run only those, with no preview.
     let retryFailed = null;
+    // The same for one failed chat, from its line under the tree.
+    let retryOne = null;
     const retry = button(actions, tr('STMemoryBooks_Backfill_RetryFailed', 'Retry failed'), () => retryFailed?.());
     retry.title = tr('STMemoryBooks_Backfill_RetryFailedHelp', 'Scan again and run only the chats that failed. Saved entries are kept.');
     retry.hidden = true;
@@ -525,6 +663,29 @@ export async function showBackfillPopup(engine, task, options) {
             }
         };
         const settings = { interval: interval.valueAsNumber || options.interval, mode: mode.value };
+        retryOne = null;
+        // While the run goes on, a failed chat starts again in it; afterwards, a new scan runs it.
+        const retryChat = file => {
+            if (!running) {
+                if (!retryOne) return false;
+                retryOne(file);
+                return true;
+            }
+            if (!control.retry?.(file)) {
+                add(details, 'p', file + ' · ' + tr('STMemoryBooks_Backfill_RetryAfterRun', 'This chat changed. Retry it when the run is over; that scans it again.'));
+                return false;
+            }
+            for (const index of tree?.indexes(file, 'failed') || []) tree.update(index, 'pending');
+            return true;
+        };
+        const control = {
+            paused: () => pauseRequested,
+            onJobs(list) {
+                timeline.replaceChildren();
+                jobs.push(...list);
+                tree = backfillTree(timeline, plan.branches, jobs, { retry: retryText, retryChat });
+            },
+        };
         let result;
         try {
             result = await engine.run(plan, files, event => {
@@ -545,14 +706,7 @@ export async function showBackfillPopup(engine, task, options) {
                     tree?.update(index, type === 'failed' ? 'failed' : 'done', { reused: event.reused });
                 }
                 showStatus();
-            }, {
-                paused: () => pauseRequested,
-                onJobs(list) {
-                    timeline.replaceChildren();
-                    jobs.push(...list);
-                    tree = backfillTree(timeline, plan.branches, jobs, { retry: retryText });
-                },
-            });
+            }, control);
             progress.value = base + result.completed;
             status.textContent = tr('STMemoryBooks_Backfill_Result', '{{completed}} of {{total}} saved · {{generated}} generated · {{shared}} reused',
                 { ...result, completed: base + result.completed, total: base + result.total });
@@ -597,13 +751,14 @@ export async function showBackfillPopup(engine, task, options) {
             // The retry continues this run: same settings, same listed chats, counts carried on.
             const carried = { ...(record || {}), avatarUrl: options.ref?.avatarUrl, ...settings, files: listed, done: base + result.completed };
             retryFailed = () => retryChats(failed, carried);
+            retryOne = file => retryChats(new Set([file]), carried);
             retry.hidden = false;
         }
     }
 
     async function retryChats(failed, carried) {
         if (scanning || running || closed) return;
-        retryFailed = null;
+        retryFailed = retryOne = null;
         retry.hidden = true;
         details.replaceChildren();
         resume = carried;
@@ -613,6 +768,7 @@ export async function showBackfillPopup(engine, task, options) {
             // The scan's notice stays, and so does the paused record. Offer the retry again.
             resume = null;
             retryFailed = () => retryChats(failed, carried);
+            retryOne = file => retryChats(new Set([file]), carried);
             retry.hidden = false;
             return;
         }

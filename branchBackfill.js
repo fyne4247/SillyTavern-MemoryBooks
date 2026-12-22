@@ -544,7 +544,8 @@ export function createBranchBackfill(io) {
      * time. control.paused() stops new jobs and lets running ones finish. control.onJobs
      * gets the ordered job list before the first one. progress gets one event per job
      * start, retry, save and failure, each with the running counts; a save says whether
-     * its result was reused from another branch.
+     * its result was reused from another branch. While the run goes on, control.retry(file)
+     * runs a failed chat's remaining jobs again, unless its chat or book changed.
      */
     async function run(plan, selected, progress = () => {}, control = {}) {
         const included = plan.branches.filter(chat => !chat.blocked && selected.has(chat.file));
@@ -664,6 +665,7 @@ export function createBranchBackfill(io) {
                     if (hit) result.shared++;
                     reused = hit;
                 }
+                job.done = true;
                 emit('done', job, { reused });
             } catch (error) {
                 try {
@@ -687,8 +689,14 @@ export function createBranchBackfill(io) {
             }
         }
 
-        async function runBranch(chat) {
-            const own = jobs.filter(job => job.chat === chat);
+        // A branch's jobs, one pass at a time: a retry waits for the jobs still running.
+        function runBranch(chat) {
+            chat.running = (chat.running || Promise.resolve()).then(() => branchPass(chat));
+            return chat.running;
+        }
+
+        async function branchPass(chat) {
+            const own = jobs.filter(job => job.chat === chat && !job.done);
             const memories = own.filter(job => job.op.kind !== 'report');
             for (const job of memories) job.settled = deferred();
             const chains = new Map();
@@ -727,9 +735,28 @@ export function createBranchBackfill(io) {
         }
 
         const order = [...new Set(jobs.map(job => job.chat))];
+        // A failed chat tried again while the run goes on: its jobs not yet saved run again.
+        // A changed chat or book needs a new scan, so only the end of the run can retry it.
+        const retries = [];
+        let finished = false;
+        control.retry = file => {
+            const chat = included.find(item => item.file === file);
+            const failed = result.failed.find(item => item.file === file);
+            if (finished || !chat?.failed || !failed || failed.reason === 'changed' || result.stopped || result.paused) return false;
+            result.failed.splice(result.failed.indexOf(failed), 1);
+            result.errors = result.errors.filter(item => item.file !== file);
+            // Jobs that were still running when it failed finish first; then it starts over.
+            retries.push((chat.running || Promise.resolve()).then(() => {
+                chat.failed = false;
+                return runBranch(chat);
+            }));
+            return true;
+        };
         await Promise.all(Array.from({ length: Math.min(chatLimit, order.length) }, async () => {
             while (order.length) await runBranch(order.shift());
         }));
+        while (retries.length) await retries.shift();
+        finished = true;
         if (plan.root.written) {
             try {
                 guard(plan.root, plan.manual);

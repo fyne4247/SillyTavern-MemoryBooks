@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { layoutBackfillTree, combinedState } from './branchBackfillTree.js';
+import { layoutBackfillTree, combinedState, placeMarks } from './branchBackfillTree.js';
 
 const messages = (prefix, shared, length, base = []) => [...base.slice(0, shared),
     ...Array.from({ length: length - shared }, (_, i) => ({ mes: prefix + (shared + i), name: 'N', send_date: shared + i, swipe_id: 0 }))];
@@ -26,7 +26,10 @@ test('a range several branches share is one stop on their trunk, with one unit p
     assert.deepEqual(stop.units.map(u => [u.kind, u.jobs.length]), [['memory', 4], ['report', 4]]);
     // The trunk is the straight line of the branch that runs furthest.
     assert.equal(stop.lane, tree.lanes.get('A'));
-    assert.equal(tree.edges.length, 0);
+    assert.equal(stop.at, 9);
+    // Every lane starts from message 0 on the root's lane.
+    assert.equal(tree.root, tree.lanes.get('A'));
+    assert.equal(tree.marks[0], 0);
 });
 
 const everyTen = files => files.flatMap(file => [[0, 9], [10, 19], [20, 24], [25, 29]]
@@ -45,10 +48,37 @@ test('the furthest branch runs straight, forks alternate sides and families stay
     assert.equal(at(19).length, 2);
     assert.equal(at(24).length, 3);
     assert.equal(at(29).length, 4);
-    assert.equal(tree.rows, 4);
-    assert.equal(tree.columns, 4);
-    const keys = tree.edges.map(edge => edge.from + '>' + edge.to);
-    assert.equal(new Set(keys).size, keys.length);
+    assert.equal(tree.laneCount, 4);
+    // Each lane that leaves another is joined to it at the last message they share.
+    assert.deepEqual(tree.forks.map(f => [f.from, f.to, f.at]).sort((a, b) => a[2] - b[2]), [
+        [lane('B'), lane('D'), 9], [lane('B'), lane('A'), 19], [lane('B'), lane('C'), 24],
+    ]);
+    // Nothing floats: every segment but the root's starts where a fork joins it.
+    const rootSegment = tree.segments.find(seg => seg.from === 0 && seg.lane === tree.root);
+    assert.ok(rootSegment);
+    for (const seg of tree.segments) {
+        if (seg === rootSegment) continue;
+        assert.ok(seg.lane === tree.root || tree.forks.some(f => f.to === seg.lane && f.at === seg.from) ||
+            tree.segments.some(other => other !== seg && other.lane === seg.lane && other.to === seg.from));
+    }
+});
+
+test('history already saved before the first job of a lane is marked, and a chat that forks at once still joins message 0', () => {
+    const T = messages('T', 0, 40);
+    const X = messages('X', 2, 30, T);
+    const tree = layoutBackfillTree([{ file: 'T', messages: T }, { file: 'X', messages: X }], [
+        { file: 'T', kind: 'memory', start: 20, end: 29 }, { file: 'X', kind: 'memory', start: 0, end: 9 },
+    ]);
+    const x = tree.segments.find(seg => seg.lane === tree.lanes.get('X'));
+    assert.deepEqual([x.from, x.to, x.work], [1, 29, 1]);
+    const t = tree.segments.filter(seg => seg.lane === tree.lanes.get('T')).at(-1);
+    assert.deepEqual([t.to, t.work], [39, 20]);
+    assert.deepEqual(tree.forks.map(f => f.at), [1]);
+});
+
+test('marks sit by message number, but never closer than the gap', () => {
+    const at = placeMarks([0, 9, 19, 76, 79, 88], { scale: 5, gap: 40, start: 20 });
+    assert.deepEqual([...at.values()], [20, 65, 115, 400, 440, 480]);
 });
 
 test('earlier forks on one side sit outside later ones, so wires never cross', () => {
@@ -63,15 +93,15 @@ test('earlier forks on one side sit outside later ones, so wires never cross', (
     // On each side the earlier fork is further out.
     assert.ok(Math.abs(offset('E')) > Math.abs(offset('F')));
     assert.ok(Math.abs(offset('D')) > Math.abs(offset('G')));
-    assert.equal(tree.columns, 5);
+    assert.equal(tree.laneCount, 5);
 });
 
-test('only chats in the run get a lane, and a separate copy sits in its own last row', () => {
+test('only chats in the run get a lane, and a separate copy sits at the end of its chat', () => {
     const jobs = [{ file: 'B', kind: 'memory', start: 0, end: 9 }, { file: 'D', kind: 'split' }];
     const tree = layoutBackfillTree(chats, jobs);
     assert.deepEqual([...tree.lanes.keys()].sort(), ['B', 'D']);
     const copy = tree.stops.find(stop => stop.split);
-    assert.equal(copy.row, 1);
+    assert.equal(copy.at, 29);
     assert.equal(copy.end, null);
     // A shared range lists only the chats in the run.
     assert.deepEqual([...tree.stops[0].family].sort(), ['B', 'D']);

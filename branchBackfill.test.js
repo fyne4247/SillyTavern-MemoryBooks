@@ -704,6 +704,44 @@ test('a skipped branch lorebook copy written mid-run does not count as a changed
     assert.deepEqual(result.failed, []);
 });
 
+test('a failed chat retried during the run saves its remaining jobs once, after its running jobs finish', async () => {
+    let failures = 1;
+    const f = fixture({ hooks: { generate: (state, chat, op) => {
+        if (chat.file === 'B' && op.start === 8 && failures-- > 0) throw Object.assign(Error('down'), { fatal: true });
+    } } });
+    f.limits = { chats: 3 };
+    const control = {};
+    const answers = [];
+    const plan = await f.scan();
+    const result = await createBranchBackfill(f.io).run(plan, new Set(plan.branches.map(b => b.file)), event => {
+        if (event.type === 'failed') answers.push(control.retry(event.file), control.retry(event.file));
+    }, control);
+    // The second ask finds nothing failed any more.
+    assert.deepEqual(answers, [true, false]);
+    assert.deepEqual(result.failed, []);
+    assert.equal(result.completed, result.total);
+    const book = await f.open('B');
+    const starts = Object.values(book.entries).map(e => e.STMB_start).sort((a, b) => a - b);
+    assert.deepEqual(starts, [...new Set(starts)]);
+    assert.equal(Object.values(book.entries).map(e => e.content).join(' '), f.chats.B.map(m => m.mes).join(' '));
+    // Once the run is over, only a new scan can retry.
+    assert.equal(control.retry('B'), false);
+});
+
+test('a chat that failed because it changed is not retried during the run', async () => {
+    const f = fixture({ hooks: { generate: (state, chat) => {
+        if (chat.file === 'B') state.chats.B = [...state.chats.B, { mes: 'new', name: 'Speaker', send_date: 99, swipe_id: 0 }];
+    } } });
+    const control = {};
+    const answers = [];
+    const plan = await f.scan();
+    const result = await createBranchBackfill(f.io).run(plan, new Set(['B']), event => {
+        if (event.type === 'failed') answers.push(control.retry('B'));
+    }, control);
+    assert.deepEqual(answers, [false]);
+    assert.deepEqual(result.failed.map(item => [item.file, item.reason]), [['B', 'changed']]);
+});
+
 test('a side prompt that reads past memories waits for them; a memory never waits for a side prompt', async () => {
     const f = fixture();
     f.limits = { chats: 1, sidePrompts: 2 };
