@@ -1346,6 +1346,7 @@
   "STMemoryBooks_Backfill_StateDone": "Guardado",
   "STMemoryBooks_Backfill_StateReused": "Guardado, reutilizado",
   "STMemoryBooks_Backfill_StopTitle": "Hasta el mensaje {{end}}",
+  "STMemoryBooks_Backfill_RunningNow": "En curso ahora",
   "STMemoryBooks_Backfill_RetryFailed": "Reintentar los fallidos",
   "STMemoryBooks_Backfill_RetryFailedHelp": "Vuelve a analizar y ejecuta solo los chats que fallaron. Se conservan las entradas guardadas.",
   "STMemoryBooks_Backfill_ResumeLater": "Aparece en pausa en los Trabajos de Libros de Memoria. Reanúdalo allí; se conservan las entradas guardadas.",

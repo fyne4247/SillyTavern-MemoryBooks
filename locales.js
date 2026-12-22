@@ -438,6 +438,7 @@ export const localeData_en = {
     'STMemoryBooks_Backfill_StateDone': 'Saved',
     'STMemoryBooks_Backfill_StateReused': 'Saved, reused',
     'STMemoryBooks_Backfill_StopTitle': 'Up to message {{end}}',
+    'STMemoryBooks_Backfill_RunningNow': 'Running now',
     'STMemoryBooks_Backfill_RetryFailed': 'Retry failed',
     'STMemoryBooks_Backfill_RetryFailedHelp': 'Scan again and run only the chats that failed. Saved entries are kept.',
     'STMemoryBooks_Backfill_ResumeLater': 'Listed in the Memory Books jobs as paused. Resume it there; saved entries are kept.',

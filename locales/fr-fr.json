@@ -1340,6 +1340,7 @@
   "STMemoryBooks_Backfill_StateDone": "Enregistré",
   "STMemoryBooks_Backfill_StateReused": "Enregistré, réutilisé",
   "STMemoryBooks_Backfill_StopTitle": "Jusqu’au message {{end}}",
+  "STMemoryBooks_Backfill_RunningNow": "En cours maintenant",
   "STMemoryBooks_Backfill_RetryFailed": "Réessayer les échecs",
   "STMemoryBooks_Backfill_RetryFailedHelp": "Relancer l’analyse et exécuter uniquement les discussions en échec. Les entrées enregistrées sont conservées.",
   "STMemoryBooks_Backfill_ResumeLater": "Affichée en pause dans les Tâches Memory Book. Reprenez-la depuis là ; les entrées enregistrées sont conservées.",

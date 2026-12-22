@@ -4,22 +4,54 @@
 import { sharedMessageCount } from './branchCatchup.js';
 
 /**
- * Order chats so every family of branches sits side by side: split a group at its
- * earliest fork, keep each side together, and keep the plan's order within a level.
+ * The fork tree of the chats: each node is a set of chats over the messages they all
+ * share, split where the first of them parts. A single chat is a leaf that runs on.
  */
-function laneOrder(files, shared) {
-    if (files.length < 2) return files;
+function forkTree(files, shared, length) {
     let fork = Infinity;
     for (const a of files) for (const b of files) if (a !== b) fork = Math.min(fork, shared(a, b));
+    const node = { files, fork, reach: Math.max(...files.map(length)), children: [] };
+    if (files.length < 2) return node;
     const groups = [];
     for (const file of files) {
         const group = groups.find(g => shared(g[0], file) > fork);
         if (group) group.push(file);
         else groups.push([file]);
     }
-    // Every chat shares exactly the fork: nothing more to split.
-    if (groups.length === 1) return files;
-    return groups.flatMap(group => laneOrder(group, shared));
+    node.children = groups.map(group => forkTree(group, shared, length));
+    return node;
+}
+
+/**
+ * Columns as TimelinesPlus lays them out: the branch that runs furthest continues
+ * straight down, every other branch peels off to a side, forks off the trunk alternate
+ * sides, descendants stay on their branch's side, and the straight path is walked first
+ * so later forks take the inner columns and earlier forks the outer ones. Nothing crosses.
+ */
+function assignLanes(root) {
+    const laneOf = new Map();
+    let left = 0;
+    let right = 0;
+    let nextSide = 1;
+    const stack = [{ node: root, side: 0 }];
+    while (stack.length) {
+        const { node, side } = stack.pop();
+        const lane = side === 0 ? 0 : side > 0 ? ++right : --left;
+        let current = node;
+        while (current) {
+            laneOf.set(current, lane);
+            // The furthest-reaching branch continues; a tie keeps the plan's order.
+            const continuation = current.children.reduce((best, child) => (!best || child.reach > best.reach ? child : best), null);
+            for (const child of current.children) {
+                if (child === continuation) continue;
+                stack.push({ node: child, side: side || nextSide });
+                if (!side) nextSide *= -1;
+            }
+            current = continuation;
+        }
+    }
+    for (const [node, lane] of laneOf) laneOf.set(node, lane - left);
+    return { laneOf, columns: right - left + 1 };
 }
 
 /**
@@ -28,7 +60,7 @@ function laneOrder(files, shared) {
  * so a range several branches need is drawn once, on their shared trunk.
  *
  * chats: [{ file, messages }] in plan order. jobs: [{ file, kind, start, end, title }],
- * indexed as the run indexes them. Returns lanes (file -> column), stops in row order
+ * indexed as the run indexes them. Returns lanes (file -> column of its own line), stops in row order
  * (key, row, lane, end, files that work there, units: one per predicted generation,
  * each with the job indexes it feeds), edges between the stops of each chat, and the
  * number of columns and rows.
@@ -45,8 +77,12 @@ export function layoutBackfillTree(chats, jobs) {
         if (!cache.has(key)) cache.set(key, sharedMessageCount(byFile.get(a).messages, byFile.get(b).messages));
         return cache.get(key);
     };
-    const order = laneOrder(planned, shared);
-    const lanes = new Map(order.map((file, i) => [file, i]));
+    const tree = planned.length ? forkTree(planned, shared, file => byFile.get(file).messages.length) : null;
+    const { laneOf, columns } = tree ? assignLanes(tree) : { laneOf: new Map(), columns: 0 };
+    // Every set of chats that shares a stretch of history has one column.
+    const laneOfFamily = new Map([...laneOf].map(([node, lane]) => [[...node.files].sort().join('\n'), lane]));
+    const lanes = new Map([...laneOf].filter(([node]) => node.files.length === 1).map(([node, lane]) => [node.files[0], lane]));
+    const order = [...planned].sort((a, b) => lanes.get(a) - lanes.get(b));
 
     const stops = new Map();
     jobs.forEach((job, index) => {
@@ -57,7 +93,7 @@ export function layoutBackfillTree(chats, jobs) {
         const key = split ? 'split\n' + job.file : family.join('\n') + '\n' + job.end;
         let stop = stops.get(key);
         if (!stop) {
-            const lane = family.reduce((sum, file) => sum + lanes.get(file), 0) / family.length;
+            const lane = laneOfFamily.get([...family].sort().join('\n'));
             stop = { key, lane, end: split ? null : job.end, split, family, files: [], units: [] };
             stops.set(key, stop);
         }
@@ -94,7 +130,7 @@ export function layoutBackfillTree(chats, jobs) {
         }
     }
     const rows = list.length ? Math.max(...list.map(stop => stop.row)) + 1 : 0;
-    return { lanes, stops: list, edges, columns: order.length, rows };
+    return { lanes, stops: list, edges, columns, rows };
 }
 
 /** One state for several jobs: failed beats running beats waiting; done only when all are. */

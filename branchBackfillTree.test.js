@@ -22,32 +22,48 @@ test('a range several branches share is one stop on their trunk, with one unit p
     const tree = layoutBackfillTree(chats, jobs);
     assert.equal(tree.stops.length, 1);
     const [stop] = tree.stops;
-    assert.deepEqual(stop.files, ['A', 'B', 'C', 'D'].sort((a, b) => tree.lanes.get(a) - tree.lanes.get(b)));
+    assert.deepEqual([...stop.files].sort(), ['A', 'B', 'C', 'D']);
     assert.deepEqual(stop.units.map(u => [u.kind, u.jobs.length]), [['memory', 4], ['report', 4]]);
-    assert.equal(stop.lane, 1.5);
+    // The trunk is the straight line of the branch that runs furthest.
+    assert.equal(stop.lane, tree.lanes.get('A'));
     assert.equal(tree.edges.length, 0);
 });
 
-test('nested forks keep each family side by side and split the trunk where the chats part', () => {
-    const jobs = [];
-    for (const file of ['A', 'B', 'C', 'D']) {
-        for (const [start, end] of [[0, 9], [10, 19], [20, 24], [25, 29]]) jobs.push({ file, kind: 'memory', start, end });
-    }
-    const tree = layoutBackfillTree(chats, jobs);
-    // A, B and C stay together; B and C stay next to each other.
+const everyTen = files => files.flatMap(file => [[0, 9], [10, 19], [20, 24], [25, 29]]
+    .map(([start, end]) => ({ file, kind: 'memory', start, end })));
+
+test('the furthest branch runs straight, forks alternate sides and families stay on their side', () => {
+    const long = { file: 'B', messages: messages('B', 20, 40, A) };
+    const tree = layoutBackfillTree([chats[0], chats[1], chats[2], long], everyTen(['A', 'B', 'C', 'D']));
     const lane = file => tree.lanes.get(file);
-    assert.equal(Math.abs(lane('B') - lane('C')), 1);
-    assert.ok(lane('D') === 0 || lane('D') === 3);
+    // B runs furthest, so the trunk follows it through every fork.
+    for (const stop of tree.stops) if (stop.family.includes('B')) assert.equal(stop.lane, lane('B'));
+    // D leaves the trunk at 10 and A at 20: they go to opposite sides.
+    assert.ok(Math.sign(lane('D') - lane('B')) !== Math.sign(lane('A') - lane('B')));
     const at = end => tree.stops.filter(stop => stop.end === end).map(stop => stop.files.join(''));
-    assert.deepEqual(at(9), ['ABCD'.split('').sort((a, b) => lane(a) - lane(b)).join('')]);
+    assert.equal(at(9).length, 1);
     assert.equal(at(19).length, 2);
     assert.equal(at(24).length, 3);
     assert.equal(at(29).length, 4);
     assert.equal(tree.rows, 4);
-    // Every chat walks one path down the tree with no repeated wire.
+    assert.equal(tree.columns, 4);
     const keys = tree.edges.map(edge => edge.from + '>' + edge.to);
     assert.equal(new Set(keys).size, keys.length);
-    assert.equal(tree.edges.filter(edge => edge.from === tree.stops[0].key).length, 2);
+});
+
+test('earlier forks on one side sit outside later ones, so wires never cross', () => {
+    // E forks at 5, D at 10, F at 15 and G at 25, all off the same long trunk T.
+    const T = messages('T', 0, 40);
+    const fork = (file, at) => ({ file, messages: messages(file, at, 35, T) });
+    const list = [{ file: 'T', messages: T }, fork('E', 5), fork('D', 10), fork('F', 15), fork('G', 25)];
+    const tree = layoutBackfillTree(list, everyTen(list.map(chat => chat.file)));
+    const offset = file => tree.lanes.get(file) - tree.lanes.get('T');
+    // Sides alternate in fork order: E right, D left, F right, G left.
+    assert.deepEqual(['E', 'D', 'F', 'G'].map(file => Math.sign(offset(file))), [1, -1, 1, -1]);
+    // On each side the earlier fork is further out.
+    assert.ok(Math.abs(offset('E')) > Math.abs(offset('F')));
+    assert.ok(Math.abs(offset('D')) > Math.abs(offset('G')));
+    assert.equal(tree.columns, 5);
 });
 
 test('only chats in the run get a lane, and a separate copy sits in its own last row', () => {

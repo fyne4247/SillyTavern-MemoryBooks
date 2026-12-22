@@ -1341,6 +1341,7 @@
   "STMemoryBooks_Backfill_StateDone": "Disimpan",
   "STMemoryBooks_Backfill_StateReused": "Disimpan, digunakan kembali",
   "STMemoryBooks_Backfill_StopTitle": "Hingga pesan {{end}}",
+  "STMemoryBooks_Backfill_RunningNow": "Sedang berjalan",
   "STMemoryBooks_Backfill_RetryFailed": "Coba ulang yang gagal",
   "STMemoryBooks_Backfill_RetryFailedHelp": "Pindai ulang dan jalankan hanya obrolan yang gagal. Entri yang disimpan tetap dipertahankan.",
   "STMemoryBooks_Backfill_ResumeLater": "Tercantum sebagai dijeda di Tugas Buku Memori. Lanjutkan dari sana; entri yang disimpan tetap dipertahankan.",

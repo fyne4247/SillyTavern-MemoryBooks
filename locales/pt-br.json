@@ -345,6 +345,7 @@
   "STMemoryBooks_Backfill_StateDone": "Salvo",
   "STMemoryBooks_Backfill_StateReused": "Salvo, reutilizado",
   "STMemoryBooks_Backfill_StopTitle": "Até a mensagem {{end}}",
+  "STMemoryBooks_Backfill_RunningNow": "Em execução agora",
   "STMemoryBooks_Backfill_RetryFailed": "Tentar novamente as que falharam",
   "STMemoryBooks_Backfill_RetryFailedHelp": "Verifica de novo e executa apenas as conversas que falharam. As entradas salvas são mantidas.",
   "STMemoryBooks_Backfill_ResumeLater": "Aparece como pausado nas Tarefas dos Livros de Memória. Retome por lá; as entradas salvas são mantidas.",

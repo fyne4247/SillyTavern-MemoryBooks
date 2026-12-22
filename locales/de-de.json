@@ -1346,6 +1346,7 @@
   "STMemoryBooks_Backfill_StateDone": "Gespeichert",
   "STMemoryBooks_Backfill_StateReused": "Gespeichert, wiederverwendet",
   "STMemoryBooks_Backfill_StopTitle": "Bis Nachricht {{end}}",
+  "STMemoryBooks_Backfill_RunningNow": "Läuft gerade",
   "STMemoryBooks_Backfill_RetryFailed": "Fehlgeschlagene wiederholen",
   "STMemoryBooks_Backfill_RetryFailedHelp": "Erneut scannen und nur die fehlgeschlagenen Chats ausführen. Gespeicherte Einträge bleiben erhalten.",
   "STMemoryBooks_Backfill_ResumeLater": "In den Memory-Book-Jobs als pausiert aufgeführt. Setze es dort fort; gespeicherte Einträge bleiben erhalten.",

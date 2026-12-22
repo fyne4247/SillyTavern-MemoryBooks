@@ -114,6 +114,19 @@ function backfillTree(parent, chats, jobs, describe) {
     const stopOf = new Map();
     const views = new Map();
     let selected = null;
+    // Keep the running work in view until the person scrolls or selects a point.
+    let follow = true;
+    const stopFollowing = () => { follow = false; };
+    for (const type of ['wheel', 'touchstart', 'pointerdown', 'keydown']) wrap.addEventListener(type, stopFollowing, { passive: true });
+    function followRunning() {
+        const first = layout.stops.find(stop => stop.units.some(unit => unit.jobs.some(i => states[i].state === 'running')));
+        if (!first) return;
+        const box = wrap.getBoundingClientRect();
+        const point = views.get(first).element.getBoundingClientRect();
+        // Scroll the tree only, never the dialog, and only when the point is out of view.
+        if (point.top < box.top || point.bottom > box.bottom) wrap.scrollTop += point.top - box.top - wrap.clientHeight / 3;
+        if (point.left < box.left || point.right > box.right) wrap.scrollLeft += point.left - box.left - wrap.clientWidth / 2;
+    }
     const unitState = unit => combinedState(unit.jobs.map(i => states[i].state));
     const unitLabel = unit => (unit.kind === 'split' ? backfillJobLabel(unit) : backfillJobLabel(unit) + ' · ' + unit.start + '–' + unit.end);
     for (const stop of layout.stops) {
@@ -129,6 +142,7 @@ function backfillTree(parent, chats, jobs, describe) {
         views.set(stop, { element, orb, memory, pipFor });
         for (const unit of stop.units) for (const index of unit.jobs) stopOf.set(index, stop);
         element.addEventListener('click', () => {
+            follow = false;
             const was = selected;
             selected = was === stop ? null : stop;
             if (was) views.get(was).element.setAttribute('aria-pressed', 'false');
@@ -157,9 +171,29 @@ function backfillTree(parent, chats, jobs, describe) {
         element.title = label;
     }
 
+    // With nothing selected, list what runs now: one line per generation, any retry noted.
+    function showRunning() {
+        const lines = [];
+        for (const stop of layout.stops) {
+            for (const unit of stop.units) {
+                const running = unit.jobs.filter(i => states[i].state === 'running');
+                if (!running.length) continue;
+                const retry = running.map(i => states[i].retry).find(Boolean);
+                lines.push(unitLabel(unit) + ' · ' + running.map(i => jobs[i].file).join(', ') + (retry ? ' · ' + describe.retry(retry) : ''));
+            }
+        }
+        if (!lines.length) return;
+        add(info, 'strong', tr('STMemoryBooks_Backfill_RunningNow', 'Running now'));
+        const list = add(info, 'ul');
+        for (const line of lines) add(list, 'li', line, 'stmb-backfill-job running');
+    }
+
     function showInfo() {
         info.replaceChildren();
-        if (!selected) return;
+        if (!selected) {
+            showRunning();
+            return;
+        }
         add(info, 'strong', selected.split ? backfillJobLabel({ kind: 'split' }) : tr('STMemoryBooks_Backfill_StopTitle', 'Up to message {{end}}', { end: selected.end }));
         const list = add(info, 'ul');
         for (const unit of selected.units) {
@@ -186,8 +220,8 @@ function backfillTree(parent, chats, jobs, describe) {
             const stop = stopOf.get(index);
             if (!stop) return;
             paint(stop);
-            if (stop === selected) showInfo();
-            if (state === 'running' && !extra.retry) views.get(stop).element.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+            if (!selected || stop === selected) showInfo();
+            if (follow) followRunning();
         },
     };
 }

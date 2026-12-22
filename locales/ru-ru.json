@@ -1341,6 +1341,7 @@
   "STMemoryBooks_Backfill_StateDone": "Сохранено",
   "STMemoryBooks_Backfill_StateReused": "Сохранено, использовано повторно",
   "STMemoryBooks_Backfill_StopTitle": "До сообщения {{end}}",
+  "STMemoryBooks_Backfill_RunningNow": "Выполняется сейчас",
   "STMemoryBooks_Backfill_RetryFailed": "Повторить неудавшиеся",
   "STMemoryBooks_Backfill_RetryFailedHelp": "Сканировать заново и запустить только чаты, которые завершились ошибкой. Сохранённые записи останутся.",
   "STMemoryBooks_Backfill_ResumeLater": "Отображается как приостановленное в Задачах Книг Памяти. Продолжите его там; сохранённые записи останутся на месте.",
