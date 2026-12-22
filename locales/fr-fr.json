@@ -1346,7 +1346,7 @@
   "STMemoryBooks_Backfill_Fit": "Afficher tout l’arbre",
   "STMemoryBooks_Backfill_ShowRunning": "Afficher les tâches en cours",
   "STMemoryBooks_Backfill_RetryChatHelp": "Relancer les tâches de cette discussion qui ne sont pas encore enregistrées. Les entrées enregistrées sont conservées.",
-  "STMemoryBooks_Backfill_RetryAfterRun": "Cette discussion a changé. Réessayez à la fin de l’exécution ; elle sera alors analysée à nouveau.",
+  "STMemoryBooks_Backfill_RetryAfterRun": "Réessayez à la fin de l’exécution ; elle sera alors analysée à nouveau.",
   "STMemoryBooks_Backfill_RetryFailed": "Réessayer les échecs",
   "STMemoryBooks_Backfill_RetryFailedHelp": "Relancer l’analyse et exécuter uniquement les discussions en échec. Les entrées enregistrées sont conservées.",
   "STMemoryBooks_Backfill_ResumeLater": "Affichée en pause dans les Tâches Memory Book. Reprenez-la depuis là ; les entrées enregistrées sont conservées.",

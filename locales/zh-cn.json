@@ -1347,7 +1347,7 @@
   "STMemoryBooks_Backfill_Fit": "显示整棵树",
   "STMemoryBooks_Backfill_ShowRunning": "显示运行中的任务",
   "STMemoryBooks_Backfill_RetryChatHelp": "重新运行此聊天中尚未保存的任务。已保存的条目会保留。",
-  "STMemoryBooks_Backfill_RetryAfterRun": "此聊天已更改。请在运行结束后重试，届时会重新扫描。",
+  "STMemoryBooks_Backfill_RetryAfterRun": "请在运行结束后重试，届时会重新扫描。",
   "STMemoryBooks_Backfill_RetryFailed": "重试失败项",
   "STMemoryBooks_Backfill_RetryFailedHelp": "重新扫描，只运行失败的聊天。已保存的条目会保留。",
   "STMemoryBooks_Backfill_ResumeLater": "已在记忆书任务中显示为已暂停。可在那里继续；已保存的条目会保留。",

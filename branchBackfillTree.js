@@ -155,6 +155,21 @@ export function placeMarks(marks, { scale, gap, start = 0 }) {
     return at;
 }
 
+/** Place a boundary between axis marks without introducing another minimum gap. */
+export function markPosition(positions, message) {
+    if (positions.has(message)) return positions.get(message);
+    let previous;
+    for (const [mark, x] of positions) {
+        if (mark > message) {
+            if (!previous) return x;
+            const [before, left] = previous;
+            return left + (x - left) * (message - before) / (mark - before);
+        }
+        previous = [mark, x];
+    }
+    return previous?.[1] ?? 0;
+}
+
 /** One state for several jobs: failed beats running beats waiting; done only when all are. */
 export function combinedState(states) {
     if (!states.length) return 'pending';

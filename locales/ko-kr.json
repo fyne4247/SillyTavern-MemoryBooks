@@ -1347,7 +1347,7 @@
   "STMemoryBooks_Backfill_Fit": "트리 전체 보기",
   "STMemoryBooks_Backfill_ShowRunning": "실행 중인 작업 보기",
   "STMemoryBooks_Backfill_RetryChatHelp": "이 채팅에서 아직 저장되지 않은 작업을 다시 실행합니다. 저장된 항목은 유지됩니다.",
-  "STMemoryBooks_Backfill_RetryAfterRun": "이 채팅이 변경되었습니다. 실행이 끝난 뒤 다시 시도하세요. 그때 다시 검사합니다.",
+  "STMemoryBooks_Backfill_RetryAfterRun": "실행이 끝난 뒤 다시 시도하세요. 그때 다시 검사합니다.",
   "STMemoryBooks_Backfill_RetryFailed": "실패한 항목 다시 시도",
   "STMemoryBooks_Backfill_RetryFailedHelp": "다시 스캔하여 실패한 채팅만 실행합니다. 저장된 항목은 유지됩니다.",
   "STMemoryBooks_Backfill_ResumeLater": "메모리 북 작업에 일시 중지됨으로 표시됩니다. 그곳에서 재개하세요. 저장된 항목은 유지됩니다.",

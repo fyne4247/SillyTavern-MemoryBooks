@@ -444,7 +444,7 @@ export const localeData_en = {
     'STMemoryBooks_Backfill_Fit': "Show the whole tree",
     'STMemoryBooks_Backfill_ShowRunning': "Show running jobs",
     'STMemoryBooks_Backfill_RetryChatHelp': "Run the jobs of this chat that are not saved yet again. Saved entries are kept.",
-    'STMemoryBooks_Backfill_RetryAfterRun': "This chat changed. Retry it when the run is over; that scans it again.",
+    'STMemoryBooks_Backfill_RetryAfterRun': "Retry it when the run is over; that scans it again.",
     'STMemoryBooks_Backfill_RetryFailed': 'Retry failed',
     'STMemoryBooks_Backfill_RetryFailedHelp': 'Scan again and run only the chats that failed. Saved entries are kept.',
     'STMemoryBooks_Backfill_ResumeLater': 'Listed in the Memory Books jobs as paused. Resume it there; saved entries are kept.',

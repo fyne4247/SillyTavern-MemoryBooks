@@ -664,7 +664,9 @@ for (const sidePrompts of [1, 2]) {
         assert.equal(result.completed, 24);
         assert.equal(result.shared, 9);
         assert.ok(Object.values(peak.reports).every(n => n <= sidePrompts));
-        if (sidePrompts > 1) assert.ok(Object.values(peak.reports).some(n => n > 1));
+        // Different report chains can reach their own-history ranges at different
+        // times. Check their upper bound here; use a synchronized pair below to
+        // verify that the two-slot setting actually allows overlap.
         for (const file of ['A', 'B', 'C']) {
             const entries = Object.values((await f.open(file)).entries);
             for (const key of ['interval', 'after']) {
@@ -674,6 +676,30 @@ for (const sidePrompts of [1, 2]) {
         }
     });
 }
+
+test('two ready side prompts can overlap on one branch’s unique history', { timeout: 2000 }, async () => {
+    const f = fixture();
+    f.limits = { chats: 1, sidePrompts: 2 };
+    f.trackers = [['left', 2], ['right', 2]];
+    for (const file of ['A', 'B']) {
+        Object.assign(f.meta[file].STMemoryBooks, {
+            highestMemoryProcessed: 7, highestMemoryProcessedManuallySet: true,
+        });
+    }
+    const started = [];
+    let unblock;
+    const pair = new Promise(resolve => { unblock = resolve; });
+    f.hooks.generate = async (_, chat, op) => {
+        if (chat.file !== 'A') return;
+        started.push(op.recipe.key);
+        if (started.length === 2) unblock();
+        await pair;
+    };
+    const result = await f.run(await f.scan('sideprompts'), ['A', 'B']);
+    assert.deepEqual(started.sort(), ['left', 'right']);
+    assert.deepEqual(result.failed, []);
+    assert.equal(result.completed, 4);
+});
 
 test('side prompts on a range other chats share run together whatever the limit', async () => {
     const f = fixture();
@@ -866,4 +892,184 @@ test('a branch seeded from a donor still verifies while the donor branch saves t
     assert.equal(result.completed, 2);
     const entries = Object.values((await f.open('C')).entries).sort((x, y) => x.STMB_start - y.STMB_start);
     assert.deepEqual(entries.map(e => [e.STMB_chatId, e.STMB_start]), [['C', 0], ['C', 4], ['C', 8]]);
+});
+
+for (const visible of [true, false]) {
+    test('a saved first range survives a failed refresh, names visible=' + visible, async () => {
+        const f = fixture();
+        let names = [];
+        let refreshes = 0;
+        if (!visible) f.io.names = () => names;
+        f.io.refresh = async () => {
+            if (++refreshes <= 2) throw Error('refresh failed');
+            names = Object.keys(f.books);
+        };
+        // Fail the first refresh after persistence and the subsequent verification's
+        // attempt to refresh, then retry the chat with the same plan.
+        const plan = await f.scan();
+        const control = {};
+        const saves = [];
+        const result = await createBranchBackfill(f.io).run(plan, new Set(['A']), event => {
+            if (event.type === 'done') saves.push([event.op.start, event.op.end, event.completed]);
+            if (event.type === 'failed') assert.equal(control.retry('A'), true);
+        }, control);
+        assert.equal(refreshes, 3);
+        assert.deepEqual(result.failed, []);
+        assert.equal(result.completed, 3);
+        assert.equal(result.generated, 3);
+        assert.equal(result.shared, 0);
+        assert.deepEqual(saves, [[0, 3, 1], [4, 7, 2], [8, 9, 3]]);
+        assert.deepEqual(Object.values(f.books[plan.root.name].entries).map(e => [e.STMB_start, e.STMB_end]), [[0, 3], [4, 7], [8, 9]]);
+    });
+}
+
+test('a split-only save survives a failed initial refresh', async () => {
+    const f = fixture();
+    f.bind('A', 'shared');
+    f.bind('B', 'shared');
+    f.books.shared = { entries: { 0: memory('A', 0, 9) } };
+    let refreshes = 0;
+    f.io.refresh = async () => { if (++refreshes === 1) throw Error('refresh failed'); };
+    const plan = await f.scan();
+    assert.equal(plan.root.split, true);
+    assert.equal(plan.root.memories.length, 0);
+    const result = await f.run(plan, ['A']);
+    assert.equal(result.total, 1);
+    assert.equal(result.completed, 1);
+    assert.equal(f.saved.length, 1);
+    assert.equal(refreshes, 2);
+    assert.deepEqual(result.failed, []);
+});
+
+for (const failureAt of ['stage', 'save']) {
+    test('retry regenerates an unstageable result and reuses its own output after a save failure: ' + failureAt, async () => {
+        const f = fixture();
+        let first = true;
+        const original = f.io[failureAt];
+        f.io[failureAt] = async (...args) => {
+            if (first) {
+                first = false;
+                throw Error(failureAt + ' failed');
+            }
+            return original(...args);
+        };
+        const plan = await f.scan();
+        const control = {};
+        const reused = [];
+        const accepted = [];
+        const result = await createBranchBackfill(f.io).run(plan, new Set(['A']), event => {
+            if (event.type === 'failed') accepted.push(control.retry('A'));
+            if (event.type === 'done') reused.push(event.reused);
+        }, control);
+        assert.deepEqual(accepted, [true]);
+        assert.deepEqual(result.failed, []);
+        assert.equal(result.completed, 3);
+        assert.equal(result.generated, failureAt === 'stage' ? 4 : 3);
+        assert.equal(result.shared, 0);
+        assert.deepEqual(reused, [false, false, false]);
+        assert.equal(f.saved.length, 3);
+    });
+}
+
+for (const interruption of [null, 'pause', 'stop']) {
+    test('retry rejoins the bounded queue with one branch slot; interruption=' + interruption, async () => {
+        let pause = false;
+        let first = true;
+        const live = new Set();
+        let peak = 0;
+        const f = fixture({ hooks: { generate: async (state, chat) => {
+            live.add(chat.file);
+            peak = Math.max(peak, live.size);
+            try {
+                await tick();
+                if (chat.file === 'A' && first) {
+                    first = false;
+                    throw Error('down');
+                }
+                if (chat.file === 'B') {
+                    if (interruption === 'pause') pause = true;
+                    if (interruption === 'stop') state.stop = true;
+                }
+            } finally {
+                live.delete(chat.file);
+            }
+        } } });
+        f.limits = { chats: 1 };
+        const control = { paused: () => pause };
+        const answers = [];
+        const plan = await f.scan();
+        const result = await createBranchBackfill(f.io).run(plan, new Set(['A', 'B']), event => {
+            if (event.type === 'failed') answers.push(control.retry('A'), control.retry('A'));
+        }, control);
+        assert.deepEqual(answers, [true, false]);
+        assert.equal(peak, 1);
+        if (interruption) {
+            assert.deepEqual(f.calls.map(c => c.file), ['A', 'B']);
+            assert.equal(result[interruption === 'pause' ? 'paused' : 'stopped'], true);
+            assert.deepEqual(result.failed.map(item => item.file), ['A']);
+        } else {
+            assert.equal(result.completed, result.total);
+            assert.deepEqual(result.failed, []);
+            assert.deepEqual(f.calls.map(c => c.file), ['A', 'B', 'B', 'B', 'A', 'A']);
+        }
+    });
+}
+
+for (const interruption of ['pause', 'stop']) {
+    test('retry refuses an already requested ' + interruption, async () => {
+        let pause = false;
+        const f = fixture({ hooks: { generate: () => { throw Error('down'); } } });
+        const control = { paused: () => pause };
+        const answers = [];
+        const result = await createBranchBackfill(f.io).run(await f.scan(), new Set(['A']), event => {
+            if (event.type === 'failed') {
+                if (interruption === 'pause') pause = true;
+                else f.stop = true;
+                answers.push(control.retry('A'));
+            }
+        }, control);
+        assert.deepEqual(answers, [false]);
+        assert.deepEqual(result.failed.map(item => item.file), ['A']);
+        assert.equal(f.calls.length, 1);
+    });
+}
+
+test('retry waits for the failed chat’s running side prompt to finish before using the same branch slot', async () => {
+    let release;
+    const reportRunning = new Promise(resolve => { release = resolve; });
+    let reportStarted;
+    const reportStartedPromise = new Promise(resolve => { reportStarted = resolve; });
+    let failMemory = true;
+    const f = fixture({ hooks: { generate: async (state, chat, op) => {
+        if (chat.file !== 'A' || op.start !== 0) return;
+        if (op.kind === 'memory' && failMemory) {
+            failMemory = false;
+            await reportStartedPromise;
+            throw Error('memory down');
+        }
+        if (op.kind === 'report') {
+            reportStarted();
+            await reportRunning;
+        }
+    } } });
+    f.trackers = [['tracker', 4]];
+    f.limits = { chats: 1 };
+    const control = {};
+    const done = [];
+    const accepted = [];
+    const result = await createBranchBackfill(f.io).run(await f.scan('both'), new Set(['A', 'B']), event => {
+        if (event.type === 'failed') {
+            accepted.push(control.retry('A'), control.retry('A'));
+            release();
+        }
+        if (event.type === 'done') done.push([event.file, event.op.kind, event.op.start]);
+    }, control);
+    assert.deepEqual(accepted, [true, false]);
+    assert.deepEqual(result.failed, []);
+    assert.equal(result.completed, result.total);
+    assert.equal(done.length, new Set(done.map(job => JSON.stringify(job))).size);
+    assert.deepEqual(done[0], ['A', 'report', 0]);
+    const firstB = done.findIndex(job => job[0] === 'B');
+    assert.equal(firstB, 1);
+    assert.ok(done.slice(firstB, done.findIndex(job => job[0] === 'A' && job[1] === 'memory')).every(job => job[0] === 'B'));
 });

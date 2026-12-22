@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { layoutBackfillTree, combinedState, placeMarks } from './branchBackfillTree.js';
+import { layoutBackfillTree, combinedState, placeMarks, markPosition } from './branchBackfillTree.js';
 
 const messages = (prefix, shared, length, base = []) => [...base.slice(0, shared),
     ...Array.from({ length: length - shared }, (_, i) => ({ mes: prefix + (shared + i), name: 'N', send_date: shared + i, swipe_id: 0 }))];
@@ -113,4 +113,16 @@ test('combined state', () => {
     assert.equal(combinedState(['done', 'failed', 'running']), 'failed');
     assert.equal(combinedState(['done', 'done']), 'done');
     assert.equal(combinedState(['done', 'pending']), 'partial');
+});
+
+test('saved history boundaries interpolate between rendered positions without moving job points', () => {
+    const chat = { file: 'A', messages: messages('A', 0, 40) };
+    const tree = layoutBackfillTree([chat], [{ file: 'A', kind: 'memory', start: 20, end: 29 }]);
+    assert.deepEqual(tree.marks, [0, 29, 39]);
+    const positions = placeMarks(tree.marks, { scale: 5, gap: 46, start: 28 });
+    const segment = tree.segments[0];
+    assert.deepEqual([segment.from, segment.work, segment.to].map(mark => markPosition(positions, mark)), [28, 128, 223]);
+    // The same interpolation respects spacing stretched by a minimum gap.
+    const narrow = placeMarks([0, 2, 4], { scale: 5, gap: 46, start: 28 });
+    assert.equal(markPosition(narrow, 3), 97);
 });

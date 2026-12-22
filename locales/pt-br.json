@@ -351,7 +351,7 @@
   "STMemoryBooks_Backfill_Fit": "Mostrar a árvore inteira",
   "STMemoryBooks_Backfill_ShowRunning": "Mostrar tarefas em execução",
   "STMemoryBooks_Backfill_RetryChatHelp": "Executa de novo as tarefas desta conversa que ainda não foram salvas. As entradas salvas são mantidas.",
-  "STMemoryBooks_Backfill_RetryAfterRun": "Esta conversa mudou. Tente de novo quando a execução terminar; ela será analisada outra vez.",
+  "STMemoryBooks_Backfill_RetryAfterRun": "Tente de novo quando a execução terminar; ela será analisada outra vez.",
   "STMemoryBooks_Backfill_RetryFailed": "Tentar novamente as que falharam",
   "STMemoryBooks_Backfill_RetryFailedHelp": "Verifica de novo e executa apenas as conversas que falharam. As entradas salvas são mantidas.",
   "STMemoryBooks_Backfill_ResumeLater": "Aparece como pausado nas Tarefas dos Livros de Memória. Retome por lá; as entradas salvas são mantidas.",

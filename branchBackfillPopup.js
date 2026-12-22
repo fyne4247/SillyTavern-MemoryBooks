@@ -4,8 +4,8 @@
 import { Popup, POPUP_TYPE, POPUP_RESULT } from '../../../popup.js';
 import { tr } from './i18nHelpers.js';
 import { markStmbPopup } from './utils.js';
-import { clearPausedBackfill, recordBackfillRun } from './branchBackfillResume.js';
-import { layoutBackfillTree, combinedState, placeMarks } from './branchBackfillTree.js';
+import { clearPausedBackfill, recordBackfillRun, pendingBackfillRecord, unselectedBackfillWork } from './branchBackfillResume.js';
+import { layoutBackfillTree, combinedState, placeMarks, markPosition } from './branchBackfillTree.js';
 
 export function backfillNotice(reason) {
     switch (reason) {
@@ -86,7 +86,8 @@ const ZOOM_MAX = 2;
  * once. Each point's circle is its memory (dashed with side prompts only) and the dots
  * under it are its side prompts. Selecting a point lists its jobs below the tree; a failed
  * chat there can be tried again. update(index, state) recolours the job's point.
- * describe: { retry(attempt) -> text, retryChat(file) -> whether it starts again }.
+ * describe: { retry(attempt) -> text, retryChat(file) -> whether it starts again,
+ * canRetry(file) -> whether to offer the action }.
  */
 function backfillTree(parent, chats, jobs, describe) {
     const layout = layoutBackfillTree(chats, jobs);
@@ -100,12 +101,14 @@ function backfillTree(parent, chats, jobs, describe) {
     info.setAttribute('aria-live', 'polite');
 
     const xs = placeMarks(layout.marks, { scale: TREE_SCALE, gap: TREE_GAP, start: TREE_PAD });
-    const x = at => xs.get(at) ?? TREE_PAD;
+    const x = at => markPosition(xs, at);
     const y = lane => TREE_PAD + lane * TREE_LANE;
     const width = Math.max(...xs.values(), TREE_PAD) + TREE_PAD + 24;
     const height = TREE_PAD * 2 + Math.max(0, layout.laneCount - 1) * TREE_LANE + 16;
     board.style.width = width + 'px';
     board.style.height = height + 'px';
+    // Keep the viewport independent of the current zoom, including on short trees.
+    wrap.style.height = `min(45vh, ${height}px)`;
 
     const svg = document.createElementNS(SVG, 'svg');
     svg.setAttribute('class', 'stmb-backfill-wires');
@@ -155,8 +158,10 @@ function backfillTree(parent, chats, jobs, describe) {
     for (const type of ['wheel', 'touchstart', 'keydown']) wrap.addEventListener(type, stopFollowing, { passive: true });
 
     let zoom = 1;
+    const fitZoom = () => Math.min(1, wrap.clientWidth / width, wrap.clientHeight / height);
     function setZoom(next, center) {
-        const value = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, next));
+        const minimum = Math.min(ZOOM_MIN, fitZoom() || ZOOM_MIN);
+        const value = Math.min(ZOOM_MAX, Math.max(minimum, next));
         if (value === zoom) return;
         // Keep the point under the pointer, or the middle, where it is.
         const box = wrap.getBoundingClientRect();
@@ -170,7 +175,7 @@ function backfillTree(parent, chats, jobs, describe) {
         wrap.scrollTop = by * zoom - cy;
     }
     const fit = () => {
-        setZoom(Math.min(1, wrap.clientWidth / width, wrap.clientHeight / height));
+        if (fitZoom() > 0) setZoom(fitZoom());
         wrap.scrollLeft = 0;
         wrap.scrollTop = 0;
     };
@@ -204,12 +209,17 @@ function backfillTree(parent, chats, jobs, describe) {
     let drag = null;
     let dragged = false;
     wrap.addEventListener('pointerdown', event => {
-        if (event.button !== 0 || event.pointerType === 'touch') return;
-        drag = { x: event.clientX, y: event.clientY, left: wrap.scrollLeft, top: wrap.scrollTop, id: event.pointerId };
+        if (event.button !== 0) return;
         dragged = false;
+        if (event.pointerType === 'touch') return;
+        drag = { x: event.clientX, y: event.clientY, left: wrap.scrollLeft, top: wrap.scrollTop, id: event.pointerId };
     });
     wrap.addEventListener('pointermove', event => {
         if (!drag || event.pointerId !== drag.id) return;
+        if (!(event.buttons & 1)) {
+            endDrag(event);
+            return;
+        }
         const dx = event.clientX - drag.x;
         const dy = event.clientY - drag.y;
         if (!dragged && Math.hypot(dx, dy) < 4) return;
@@ -222,12 +232,16 @@ function backfillTree(parent, chats, jobs, describe) {
         wrap.scrollLeft = drag.left - dx;
         wrap.scrollTop = drag.top - dy;
     });
-    const endDrag = () => {
+    const endDrag = event => {
+        if (!drag || event.pointerId !== drag.id) return;
+        const { id } = drag;
         drag = null;
         wrap.classList.remove('is-dragging');
+        if (wrap.hasPointerCapture(id)) wrap.releasePointerCapture(id);
     };
     wrap.addEventListener('pointerup', endDrag);
     wrap.addEventListener('pointercancel', endDrag);
+    wrap.addEventListener('lostpointercapture', endDrag);
 
     function followRunning(always = false) {
         const first = layout.stops.find(stop => stop.units.some(unit => unit.jobs.some(i => states[i].state === 'running')));
@@ -252,12 +266,12 @@ function backfillTree(parent, chats, jobs, describe) {
         const pipFor = new Map(stop.units.filter(unit => unit !== memory).map(unit => [unit, add(pips, 'span', '', 'stmb-backfill-pip')]));
         views.set(stop, { element, orb, memory, pipFor });
         for (const unit of stop.units) for (const index of unit.jobs) stopOf.set(index, stop);
-        element.addEventListener('click', () => {
-            // The end of a drag is not a click.
-            if (dragged) {
-                dragged = false;
-                return;
-            }
+        element.addEventListener('click', event => {
+            // Only suppress the pointer click immediately following a drag;
+            // a keyboard activation or a new touch is an independent action.
+            const wasDrag = dragged;
+            dragged = false;
+            if (wasDrag && event.detail && event.pointerType !== 'touch') return;
             follow = false;
             const was = selected;
             selected = was === stop ? null : stop;
@@ -338,12 +352,13 @@ function backfillTree(parent, chats, jobs, describe) {
             const chats = add(item, 'ul');
             for (const { text, state, files } of groups.values()) {
                 const line = add(chats, 'li', text + ' · ' + files.join(', '), 'stmb-backfill-job ' + state);
-                if (state === 'failed') retryButton(line, files[0]);
+                if (state === 'failed' && describe.canRetry?.(files[0])) retryButton(line, files[0]);
             }
         }
     }
 
     return {
+        refreshInfo: showInfo,
         update(index, state, extra = {}) {
             const entry = states[index];
             entry.state = state;
@@ -433,7 +448,7 @@ function settingsPanel(parent, options, onChange) {
     const chats = number('chatsAtOnce', tr('STMemoryBooks_BackfillChatsAtOnce', 'Branch backfill chats at once'),
         tr('STMemoryBooks_BackfillChatsAtOnceDesc', "How many chats a branch backfill works on at the same time. Higher is faster but sends more requests at once: your provider's rate limits are the only cap. The total cost is the same."), 1);
     const sidePrompts = number('sidePromptsAtOnce', tr('STMemoryBooks_BackfillSidePromptsAtOnce', 'Branch backfill side prompts at once per chat'),
-        tr('STMemoryBooks_BackfillSidePromptsAtOnceDesc', 'How many different side prompts each chat runs at the same time during a branch backfill. Each chat also runs one memory at a time, so up to chats at once × (this + 1) requests run together. Regular side prompts keep their own limit.'), 1, 10);
+        tr('STMemoryBooks_BackfillSidePromptsAtOnceDesc', 'How many different side prompts each chat runs at the same time during a branch backfill, on the part of its history no other chat in the run has. On shared history, and in a backfill of one chat, different side prompts all run together; each side prompt still runs its ranges in order. Regular side prompts keep their own limit.'), 1, 10);
     // Shows the stored values, so an out-of-range entry snaps back to what was saved.
     function show() {
         bind.checked = current.bindClosed !== false;
@@ -483,10 +498,13 @@ export async function showBackfillPopup(engine, task, options) {
     const actions = add(footer, 'div', '', 'stmb-backfill-actions');
     const start = button(actions, tr('STMemoryBooks_Backfill_Start', 'Start backfill'), run);
     let pauseRequested = false;
+    let tree = null;
+    const failureDetails = new Map();
     const pause = button(actions, tr('STMemoryBooks_Jobs_Pause', 'Pause'), () => {
         pauseRequested = true;
         pause.disabled = true;
         pause.textContent = tr('STMemoryBooks_Backfill_PausingJobs', 'Pausing after the running jobs…');
+        tree?.refreshInfo();
     });
     pause.title = tr('STMemoryBooks_Backfill_PauseJobsHelp', 'Finish the running jobs, then pause. Resume from the Memory Books jobs list.');
     pause.hidden = true;
@@ -494,6 +512,7 @@ export async function showBackfillPopup(engine, task, options) {
     let retryFailed = null;
     // The same for one failed chat, from its line under the tree.
     let retryOne = null;
+    let retryableFiles = new Set();
     const retry = button(actions, tr('STMemoryBooks_Backfill_RetryFailed', 'Retry failed'), () => retryFailed?.());
     retry.title = tr('STMemoryBooks_Backfill_RetryFailedHelp', 'Scan again and run only the chats that failed. Saved entries are kept.');
     retry.hidden = true;
@@ -510,7 +529,10 @@ export async function showBackfillPopup(engine, task, options) {
         okButton: false, cancelButton: false, defaultResult: POPUP_RESULT.NEGATIVE,
         onClosing() {
             if (scanning || running) task.abort();
-            if (running) return false;
+            if (running) {
+                tree?.refreshInfo();
+                return false;
+            }
             closed = true;
             return true;
         },
@@ -641,24 +663,29 @@ export async function showBackfillPopup(engine, task, options) {
         cancel.textContent = tr('STMemoryBooks_Backfill_Stop', 'Stop');
         cancel.title = tr('STMemoryBooks_Backfill_StopAllHelp', 'Stop now. Running requests are dropped; saved entries are kept and you can resume from the jobs list.');
         cancel.focus();
-        // Counts carry over from the run this one resumes or retries.
+        // Counts carry over, including unfinished chats left out of a single-chat retry.
         const base = resume?.done || 0;
-        // Chats the paused run listed that the scan verified as complete count as covered.
         const covered = resume ? coveredFiles(resume) : [];
+        const listed = [...new Set([...files, ...covered])];
+        const remaining = scannedWork();
+        const planned = [...files].reduce((total, file) => total + remaining[file], 0);
+        const other = unselectedBackfillWork(resume, listed, planned, remaining);
+        progress.max = base + planned + other.total;
+        progress.value = base;
         const jobs = [];
-        let tree = null;
+        tree = null;
         // Jobs running now, by index. Several branches and side prompts can run at once.
         const active = new Map();
-        let last = { completed: 0, total: 0 };
+        let last = { completed: 0, total: planned };
         const retryText = retrying => tr('STMemoryBooks_Backfill_RetryNote', 'retry {{attempt}} of {{limit}}', retrying);
         const label = index => jobText(jobs[index]) + (active.get(index) ? ' · ' + retryText(active.get(index)) : '');
         const showStatus = () => {
             const { completed, total } = last;
             if (active.size === 1) {
                 const [index] = active.keys();
-                status.textContent = (base + completed + 1) + ' / ' + (base + total) + ' · ' + label(index);
+                status.textContent = (base + completed + 1) + ' / ' + (base + total + other.total) + ' · ' + label(index);
             } else {
-                status.textContent = (base + completed) + ' / ' + (base + total) +
+                status.textContent = (base + completed) + ' / ' + (base + total + other.total) +
                     (active.size ? ' · ' + tr('STMemoryBooks_Backfill_Running', 'Running jobs ({{count}})', { count: active.size }) : '');
             }
         };
@@ -672,7 +699,9 @@ export async function showBackfillPopup(engine, task, options) {
                 return true;
             }
             if (!control.retry?.(file)) {
-                add(details, 'p', file + ' · ' + tr('STMemoryBooks_Backfill_RetryAfterRun', 'This chat changed. Retry it when the run is over; that scans it again.'));
+                if (!pauseRequested && !task.signal.aborted) {
+                    add(details, 'p', file + ' · ' + tr('STMemoryBooks_Backfill_RetryAfterRun', 'Retry it when the run is over; that scans it again.'));
+                }
                 return false;
             }
             for (const index of tree?.indexes(file, 'failed') || []) tree.update(index, 'pending');
@@ -683,7 +712,11 @@ export async function showBackfillPopup(engine, task, options) {
             onJobs(list) {
                 timeline.replaceChildren();
                 jobs.push(...list);
-                tree = backfillTree(timeline, plan.branches, jobs, { retry: retryText, retryChat });
+                tree = backfillTree(timeline, plan.branches, jobs, {
+                    retry: retryText, retryChat,
+                    canRetry: file => running ? !pauseRequested && !task.signal.aborted
+                        : !!retryOne && !scanning && retryableFiles.has(file),
+                });
             },
         };
         let result;
@@ -691,7 +724,7 @@ export async function showBackfillPopup(engine, task, options) {
             result = await engine.run(plan, files, event => {
                 last = event;
                 const { index, type } = event;
-                progress.max = base + event.total;
+                progress.max = base + event.total + other.total;
                 progress.value = base + event.completed;
                 // A job is done only when its save completed; a stopped or skipped job goes back to waiting.
                 if (type === 'start') {
@@ -703,30 +736,22 @@ export async function showBackfillPopup(engine, task, options) {
                     tree?.update(index, 'running', { retry: retrying });
                 } else {
                     active.delete(index);
+                    if (type === 'done') remaining[event.file]--;
                     tree?.update(index, type === 'failed' ? 'failed' : 'done', { reused: event.reused });
                 }
                 showStatus();
             }, control);
             progress.value = base + result.completed;
             status.textContent = tr('STMemoryBooks_Backfill_Result', '{{completed}} of {{total}} saved · {{generated}} generated · {{shared}} reused',
-                { ...result, completed: base + result.completed, total: base + result.total });
+                { ...result, completed: base + result.completed, total: base + result.total + other.total });
             if (result.paused) add(details, 'p', backfillNotice('paused'));
             else if (result.stopped) add(details, 'p', backfillNotice(result.reason));
-            for (const item of result.failed) {
-                const line = add(details, 'p', item.file + ' · ' + backfillNotice(item.reason));
-                const error = result.errors?.find(entry => entry.file === item.file);
-                if (!error) continue;
-                console.warn('STMemoryBooks: Branch backfill failed at ' + jobText(error.job), error.error);
-                const detail = error.detail.length > 400 ? error.detail.slice(0, 400) + '…' : error.detail;
-                add(line, 'small', tr('STMemoryBooks_Backfill_FailedAt', 'Failed at: {{job}}', { job: jobText(error.job) }) +
-                    (detail ? ' · ' + detail : ''), 'stmb-backfill-error');
-            }
         } catch (error) {
             status.textContent = backfillNotice(error.backfillReason);
             // Keep what this run saved before the error.
             // Only a cancelled task is a stop; anything else keeps its own reason.
             const reason = task.signal.aborted ? 'stopped' : error.backfillReason || 'unavailable';
-            result = { completed: last.completed || 0, total: last.total || 0, failed: [], stopped: true, reason };
+            result = { completed: last.completed || 0, total: last.total || 0, failed: last.failed || [], errors: last.errors || [], stopped: true, reason };
         } finally {
             // Jobs still marked as running were dropped by a stop.
             for (const index of active.keys()) tree?.update(index, 'pending');
@@ -737,8 +762,21 @@ export async function showBackfillPopup(engine, task, options) {
             cancel.title = '';
             cancel.focus();
         }
-        const listed = [...new Set([...files, ...covered])];
-        const record = recordBackfillRun({ ref: options.ref, ...settings, files: listed, result, resumed: resume });
+        finishRun(settings, listed, result, remaining);
+    }
+
+    // Counts and retry choices belong to the whole paused run, even when its
+    // latest attempt only scanned or ran a single failed chat.
+    function finishRun(settings, files, result, remaining) {
+        for (const file of files) failureDetails.delete(file);
+        for (const item of result.failed) {
+            const error = result.errors?.find(entry => entry.file === item.file);
+            failureDetails.set(item.file, { ...item, error });
+            if (error) console.warn('STMemoryBooks: Branch backfill failed at ' + jobText(error.job), error.error);
+        }
+        const args = { ref: options.ref, ...settings, files, result, resumed: resume, remaining };
+        const record = recordBackfillRun(args);
+        const carried = pendingBackfillRecord(args);
         resume = null;
         options.onRecord?.();
         if (record) add(details, 'p', tr('STMemoryBooks_Backfill_ResumeLater', 'Listed in the Memory Books jobs as paused. Resume it there; saved entries are kept.'));
@@ -746,13 +784,30 @@ export async function showBackfillPopup(engine, task, options) {
         if (result.unbound?.length) {
             add(details, 'p', tr('STMemoryBooks_Backfill_Unbound', 'Open these chats to bind their new books: {{chats}}', { chats: result.unbound.join(', ') }));
         }
-        const failed = new Set(result.failed.map(item => item.file));
-        if (failed.size && !result.stopped && !closed) {
-            // The retry continues this run: same settings, same listed chats, counts carried on.
-            const carried = { ...(record || {}), avatarUrl: options.ref?.avatarUrl, ...settings, files: listed, done: base + result.completed };
+        offerRetries(carried, !result.stopped && !result.paused);
+    }
+
+    function offerRetries(carried, allowed) {
+        const failed = new Set(carried?.failedFiles || []);
+        retryableFiles = failed;
+        retryFailed = retryOne = null;
+        retry.hidden = true;
+        if (failed.size && allowed && !closed && !task.signal.aborted) {
             retryFailed = () => retryChats(failed, carried);
-            retryOne = file => retryChats(new Set([file]), carried);
+            retryOne = file => { if (failed.has(file)) retryChats(new Set([file]), carried); };
             retry.hidden = false;
+        }
+        tree?.refreshInfo();
+        // Keep retry actions for failed chats omitted from the latest job tree.
+        for (const file of failed) {
+            const item = failureDetails.get(file);
+            const line = add(details, 'p', file + ' · ' + backfillNotice(item?.reason || 'failed'));
+            if (retryOne) button(line, tr('STMemoryBooks_Jobs_Retry', 'Retry'), () => retryOne?.(file));
+            const error = item?.error;
+            if (!error) continue;
+            const detail = error.detail.length > 400 ? error.detail.slice(0, 400) + '…' : error.detail;
+            add(line, 'small', tr('STMemoryBooks_Backfill_FailedAt', 'Failed at: {{job}}', { job: jobText(error.job) }) +
+                (detail ? ' · ' + detail : ''), 'stmb-backfill-error');
         }
     }
 
@@ -760,16 +815,15 @@ export async function showBackfillPopup(engine, task, options) {
         if (scanning || running || closed) return;
         retryFailed = retryOne = null;
         retry.hidden = true;
+        tree?.refreshInfo();
         details.replaceChildren();
         resume = carried;
         await scan();
         if (closed) return;
         if (!plan) {
-            // The scan's notice stays, and so does the paused record. Offer the retry again.
+            // The scan's notice stays, and so does the paused record. Offer every retry again.
             resume = null;
-            retryFailed = () => retryChats(failed, carried);
-            retryOne = file => retryChats(new Set([file]), carried);
-            retry.hidden = false;
+            offerRetries(carried, true);
             return;
         }
         excluded.clear();
@@ -778,15 +832,24 @@ export async function showBackfillPopup(engine, task, options) {
             await run();
             return;
         }
-        if (coveredFiles(carried).length === new Set(carried.files).size) {
-            // Everything the run listed is already saved.
-            clearPausedBackfill(carried.avatarUrl);
-            options.onRecord?.();
+        const covered = coveredFiles(carried);
+        if (covered.length === new Set(carried.files).size) {
             status.textContent = tr('STMemoryBooks_Backfill_NothingLeft', 'Nothing left to backfill.');
+        } else if (failed.size && [...failed].every(file => covered.includes(file))) {
+            const other = unselectedBackfillWork(carried, covered, 0, scannedWork());
+            progress.max = carried.done + other.total;
+            progress.value = carried.done;
+            status.textContent = tr('STMemoryBooks_Backfill_Result', '{{completed}} of {{total}} saved · {{generated}} generated · {{shared}} reused',
+                { completed: carried.done, total: carried.done + other.total, generated: 0, shared: 0 });
         } else {
             status.textContent = tr('STMemoryBooks_Backfill_ResumeBlocked', 'Some chats of the paused backfill could not be checked here. It stays in the jobs list.');
         }
-        resume = null;
+        finishRun({ interval: carried.interval, mode: carried.mode }, covered,
+            { completed: 0, total: 0, failed: [] }, scannedWork());
+    }
+
+    function scannedWork() {
+        return Object.fromEntries(plan.branches.filter(chat => !chat.blocked).map(chat => [chat.file, workCount(chat)]));
     }
 
     // The listed chats the scan found, could read and has nothing left to do in.

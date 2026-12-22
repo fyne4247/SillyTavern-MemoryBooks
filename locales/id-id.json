@@ -1347,7 +1347,7 @@
   "STMemoryBooks_Backfill_Fit": "Tampilkan seluruh pohon",
   "STMemoryBooks_Backfill_ShowRunning": "Tampilkan tugas yang berjalan",
   "STMemoryBooks_Backfill_RetryChatHelp": "Jalankan lagi tugas obrolan ini yang belum disimpan. Entri yang tersimpan tetap ada.",
-  "STMemoryBooks_Backfill_RetryAfterRun": "Obrolan ini berubah. Coba lagi setelah proses selesai; obrolan akan dipindai ulang.",
+  "STMemoryBooks_Backfill_RetryAfterRun": "Coba lagi setelah proses selesai; obrolan akan dipindai ulang.",
   "STMemoryBooks_Backfill_RetryFailed": "Coba ulang yang gagal",
   "STMemoryBooks_Backfill_RetryFailedHelp": "Pindai ulang dan jalankan hanya obrolan yang gagal. Entri yang disimpan tetap dipertahankan.",
   "STMemoryBooks_Backfill_ResumeLater": "Tercantum sebagai dijeda di Tugas Buku Memori. Lanjutkan dari sana; entri yang disimpan tetap dipertahankan.",

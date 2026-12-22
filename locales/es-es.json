@@ -1352,7 +1352,7 @@
   "STMemoryBooks_Backfill_Fit": "Mostrar todo el árbol",
   "STMemoryBooks_Backfill_ShowRunning": "Mostrar trabajos en curso",
   "STMemoryBooks_Backfill_RetryChatHelp": "Vuelve a ejecutar los trabajos de este chat que aún no se guardaron. Las entradas guardadas se conservan.",
-  "STMemoryBooks_Backfill_RetryAfterRun": "Este chat cambió. Vuelve a intentarlo cuando termine la ejecución; así se analiza de nuevo.",
+  "STMemoryBooks_Backfill_RetryAfterRun": "Vuelve a intentarlo cuando termine la ejecución; así se analiza de nuevo.",
   "STMemoryBooks_Backfill_RetryFailed": "Reintentar los fallidos",
   "STMemoryBooks_Backfill_RetryFailedHelp": "Vuelve a analizar y ejecuta solo los chats que fallaron. Se conservan las entradas guardadas.",
   "STMemoryBooks_Backfill_ResumeLater": "Aparece en pausa en los Trabajos de Libros de Memoria. Reanúdalo allí; se conservan las entradas guardadas.",

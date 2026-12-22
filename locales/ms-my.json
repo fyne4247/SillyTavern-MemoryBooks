@@ -1347,7 +1347,7 @@
   "STMemoryBooks_Backfill_Fit": "Tunjukkan seluruh pokok",
   "STMemoryBooks_Backfill_ShowRunning": "Tunjukkan tugas yang sedang berjalan",
   "STMemoryBooks_Backfill_RetryChatHelp": "Jalankan semula tugas sembang ini yang belum disimpan. Entri yang disimpan dikekalkan.",
-  "STMemoryBooks_Backfill_RetryAfterRun": "Sembang ini telah berubah. Cuba semula selepas larian tamat; ia akan diimbas semula.",
+  "STMemoryBooks_Backfill_RetryAfterRun": "Cuba semula selepas larian tamat; ia akan diimbas semula.",
   "STMemoryBooks_Backfill_RetryFailed": "Cuba semula yang gagal",
   "STMemoryBooks_Backfill_RetryFailedHelp": "Imbas semula dan jalankan hanya sembang yang gagal. Entri yang disimpan dikekalkan.",
   "STMemoryBooks_Backfill_ResumeLater": "Disenaraikan sebagai dijeda dalam Tugas Buku Memori. Sambung dari situ; entri yang disimpan dikekalkan.",

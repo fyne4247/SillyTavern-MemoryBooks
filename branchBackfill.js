@@ -442,9 +442,26 @@ export function createBranchBackfill(io) {
         return { root, branches, manual, interval, mode };
     }
 
+    async function refreshBook(chat) {
+        if (!chat.needsRefresh) return;
+        await io.refresh();
+        chat.needsRefresh = false;
+    }
+
+    async function refreshAfterSave(chat) {
+        try {
+            await refreshBook(chat);
+        } catch (error) {
+            // The book is already on disk. Retry the refresh before verifying the
+            // next job, without staging or saving this job again.
+            console.warn('STMemoryBooks: Could not refresh backfill books', error);
+        }
+    }
+
     async function verify(plan, chat, writing = false) {
         const { root, manual } = plan;
         guard(root, manual);
+        if (chat.needsRefresh) await refreshBook(chat);
         const { name, ref, file } = chat;
         if (io.busy(ref, name, chat.reportTitles)) throw failure('busy');
         if (!sameChat(chat, await io.read(ref, file), manual)) throw failure('changed');
@@ -500,7 +517,7 @@ export function createBranchBackfill(io) {
             chat.data = data;
             chat.expected = fingerprint(data);
             chat.written = true;
-            if (created) await io.refresh();
+            if (created) chat.needsRefresh = true;
         });
     }
 
@@ -610,11 +627,15 @@ export function createBranchBackfill(io) {
             const { chat, op } = job;
             const list = generations.get(key) || [];
             generations.set(key, list);
+            const forget = item => {
+                const index = list.indexOf(item);
+                if (index !== -1) list.splice(index, 1);
+            };
             for (;;) {
                 const found = list.find(item => compatible(item.chat, chat, op));
                 if (!found) break;
                 try {
-                    return { output: await found.promise, hit: true };
+                    return { output: await found.promise, hit: found.chat !== chat, forget: () => forget(found) };
                 } catch {
                     // Its owner failed. The failed entry is gone; try again or generate here.
                     guard(plan.root, plan.manual);
@@ -622,10 +643,10 @@ export function createBranchBackfill(io) {
             }
             const item = { chat, promise: generate(job, context) };
             list.push(item);
-            item.promise.catch(() => list.splice(list.indexOf(item), 1));
+            item.promise.catch(() => forget(item));
             const output = await item.promise;
             result.generated++;
-            return { output, hit: false };
+            return { output, hit: false, forget: () => forget(item) };
         }
 
         async function execute(job) {
@@ -642,31 +663,42 @@ export function createBranchBackfill(io) {
                 return;
             }
             emit('start', job);
-            // Whether this job's result came from another branch's generation.
-            let reused = false;
+            const saved = reused => {
+                result.completed++;
+                if (reused) result.shared++;
+                job.done = true;
+                emit('done', job, { reused });
+            };
             try {
                 if (op.kind === 'split') {
-                    await exclusive(chat, () => commit(plan, chat, { data: structuredClone(chat.data) }, chat.sharedEnd));
-                    result.completed++;
+                    await exclusive(chat, async () => {
+                        await commit(plan, chat, { data: structuredClone(chat.data) }, chat.sharedEnd);
+                        saved(false);
+                        if (chat.needsRefresh) await refreshAfterSave(chat);
+                    });
                 } else {
                     const context = await exclusive(chat, async () => {
                         await verify(plan, chat);
                         return inputs(chat, op);
                     });
                     const key = fingerprint({ kind: op.kind, start: op.start, end: op.end, recipe: op.recipe.identity, context });
-                    const { output, hit } = await shared(job, key, context);
+                    const { output, hit, forget } = await shared(job, key, context);
                     await exclusive(chat, async () => {
-                        // Staged from the branch's latest book, after its earlier saves.
-                        const staged = await io.stage(chat, op, context, structuredClone(output));
-                        if (!staged?.entry || !staged?.data?.entries) throw failure('unavailable');
+                        // A result that cannot be staged must be generated again on retry.
+                        // A save failure can reuse the same, successfully staged output.
+                        let staged;
+                        try {
+                            staged = await io.stage(chat, op, context, structuredClone(output));
+                            if (!staged?.entry || !staged?.data?.entries) throw failure('unavailable');
+                        } catch (error) {
+                            forget();
+                            throw error;
+                        }
                         await commit(plan, chat, staged, op.end);
+                        saved(hit);
+                        if (chat.needsRefresh) await refreshAfterSave(chat);
                     });
-                    result.completed++;
-                    if (hit) result.shared++;
-                    reused = hit;
                 }
-                job.done = true;
-                emit('done', job, { reused });
             } catch (error) {
                 try {
                     guard(plan.root, plan.manual);
@@ -687,12 +719,6 @@ export function createBranchBackfill(io) {
                 }
                 emit('failed', job);
             }
-        }
-
-        // A branch's jobs, one pass at a time: a retry waits for the jobs still running.
-        function runBranch(chat) {
-            chat.running = (chat.running || Promise.resolve()).then(() => branchPass(chat));
-            return chat.running;
         }
 
         async function branchPass(chat) {
@@ -737,26 +763,57 @@ export function createBranchBackfill(io) {
         const order = [...new Set(jobs.map(job => job.chat))];
         // A failed chat tried again while the run goes on: its jobs not yet saved run again.
         // A changed chat or book needs a new scan, so only the end of the run can retry it.
-        const retries = [];
+        const retries = new Set();
+        const running = new Set();
         let finished = false;
         control.retry = file => {
             const chat = included.find(item => item.file === file);
             const failed = result.failed.find(item => item.file === file);
-            if (finished || !chat?.failed || !failed || failed.reason === 'changed' || result.stopped || result.paused) return false;
-            result.failed.splice(result.failed.indexOf(failed), 1);
-            result.errors = result.errors.filter(item => item.file !== file);
-            // Jobs that were still running when it failed finish first; then it starts over.
-            retries.push((chat.running || Promise.resolve()).then(() => {
-                chat.failed = false;
-                return runBranch(chat);
-            }));
+            if (finished || !chat?.failed || !failed || failed.reason === 'changed' || retries.has(chat) ||
+                result.stopped || result.paused || control.paused?.()) return false;
+            try {
+                guard(plan.root, plan.manual);
+            } catch (error) {
+                halt(error);
+                return false;
+            }
+            retries.add(chat);
+            // Rejoin the same bounded queue, after this pass has drained.
+            if (!running.has(chat)) order.push(chat);
             return true;
         };
         await Promise.all(Array.from({ length: Math.min(chatLimit, order.length) }, async () => {
-            while (order.length) await runBranch(order.shift());
+            while (order.length) {
+                const chat = order.shift();
+                if (retries.delete(chat)) {
+                    // A pause or stop may have arrived while this retry was queued.
+                    if (result.paused || control.paused?.()) {
+                        result.paused = true;
+                        continue;
+                    }
+                    if (result.stopped) continue;
+                    try {
+                        guard(plan.root, plan.manual);
+                    } catch (error) {
+                        halt(error);
+                        continue;
+                    }
+                    chat.failed = false;
+                    result.failed = result.failed.filter(item => item.file !== chat.file);
+                    result.errors = result.errors.filter(item => item.file !== chat.file);
+                }
+                running.add(chat);
+                try {
+                    await branchPass(chat);
+                } finally {
+                    running.delete(chat);
+                    if (retries.has(chat)) order.push(chat);
+                }
+            }
         }));
-        while (retries.length) await retries.shift();
         finished = true;
+        // Even a split-only or last job may have saved before a failed refresh.
+        for (const chat of included) if (chat.needsRefresh) await refreshAfterSave(chat);
         if (plan.root.written) {
             try {
                 guard(plan.root, plan.manual);

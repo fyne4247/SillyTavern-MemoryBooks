@@ -1352,7 +1352,7 @@
   "STMemoryBooks_Backfill_Fit": "Ganzen Baum zeigen",
   "STMemoryBooks_Backfill_ShowRunning": "Laufende Aufträge zeigen",
   "STMemoryBooks_Backfill_RetryChatHelp": "Die noch nicht gespeicherten Aufträge dieses Chats erneut ausführen. Gespeicherte Einträge bleiben erhalten.",
-  "STMemoryBooks_Backfill_RetryAfterRun": "Dieser Chat hat sich geändert. Wiederhole ihn nach dem Lauf; dabei wird er neu geprüft.",
+  "STMemoryBooks_Backfill_RetryAfterRun": "Wiederhole ihn nach dem Lauf; dabei wird er neu geprüft.",
   "STMemoryBooks_Backfill_RetryFailed": "Fehlgeschlagene wiederholen",
   "STMemoryBooks_Backfill_RetryFailedHelp": "Erneut scannen und nur die fehlgeschlagenen Chats ausführen. Gespeicherte Einträge bleiben erhalten.",
   "STMemoryBooks_Backfill_ResumeLater": "In den Memory-Book-Jobs als pausiert aufgeführt. Setze es dort fort; gespeicherte Einträge bleiben erhalten.",

@@ -1347,7 +1347,7 @@
   "STMemoryBooks_Backfill_Fit": "ツリー全体を表示",
   "STMemoryBooks_Backfill_ShowRunning": "実行中のジョブを表示",
   "STMemoryBooks_Backfill_RetryChatHelp": "このチャットのまだ保存されていないジョブをもう一度実行します。保存済みのエントリは残ります。",
-  "STMemoryBooks_Backfill_RetryAfterRun": "このチャットは変更されました。実行の終了後に再試行してください。その際に再スキャンされます。",
+  "STMemoryBooks_Backfill_RetryAfterRun": "実行の終了後に再試行してください。その際に再スキャンされます。",
   "STMemoryBooks_Backfill_RetryFailed": "失敗分を再試行",
   "STMemoryBooks_Backfill_RetryFailedHelp": "もう一度スキャンし、失敗したチャットだけを実行します。保存済みの項目は保持されます。",
   "STMemoryBooks_Backfill_ResumeLater": "メモリーブックのジョブに一時停止中として表示されます。そこから再開できます。保存済みの項目は保持されます。",
