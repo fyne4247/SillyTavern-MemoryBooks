@@ -286,21 +286,6 @@ export const generalSettingsTemplate = Handlebars.compile(`
             <span data-i18n="STMemoryBooks_CopyMemoryBooksOnBranch">Copy Memory Books when branching</span>
         </label>
         <small class="opacity50p" data-i18n="STMemoryBooks_CopyMemoryBooksOnBranchDesc">When enabled, new chat branches receive independent copies of their active chat-bound or manual Memory Books.</small>
-        <label class="checkbox_label">
-            <input type="checkbox" id="stmb-backfill-bind-closed-chats" {{#if backfillBindClosedChats}}checked{{/if}}>
-            <span data-i18n="STMemoryBooks_BackfillBindClosedChats">Bind closed chats at the end of a branch backfill</span>
-        </label>
-        <small class="opacity50p" data-i18n="STMemoryBooks_BackfillBindClosedChatsDesc">Saves each closed chat with its new book. Turn this off if you use SillyTavern in more than one tab or device at once: a message sent to that chat elsewhere at the same moment could be overwritten. When off, closed chats are bound when you next open them.</small>
-        <label for="stmb-backfill-memory-retries">
-            <span data-i18n="STMemoryBooks_BackfillMemoryRetries">Branch backfill memory retries</span>
-            <input type="number" id="stmb-backfill-memory-retries" class="text_pole" value="{{backfillMemoryRetries}}" min="0" max="5" step="1">
-        </label>
-        <small class="opacity50p" data-i18n="STMemoryBooks_BackfillMemoryRetriesDesc">How many times a branch backfill memory is tried again after a connection error or a cut-off or invalid response, 2 seconds apart. Each retry is another paid request. Side prompts use their own auto-retry setting.</small>
-        <label for="stmb-backfill-chats-at-once">
-            <span data-i18n="STMemoryBooks_BackfillChatsAtOnce">Branch backfill chats at once</span>
-            <input type="number" id="stmb-backfill-chats-at-once" class="text_pole" value="{{backfillChatsAtOnce}}" min="1" step="1">
-        </label>
-        <small class="opacity50p" data-i18n="STMemoryBooks_BackfillChatsAtOnceDesc">How many chats a branch backfill works on at the same time. Higher is faster but sends more requests at once: your provider's rate limits are the only cap. The total cost is the same.</small>
         <div class="padding10 marginTop5 stmb-box">
             <label class="checkbox_label">
                 <input type="checkbox" id="stmb-auto-rollback-enabled" {{#if autoRollbackEnabled}}checked{{/if}}>
