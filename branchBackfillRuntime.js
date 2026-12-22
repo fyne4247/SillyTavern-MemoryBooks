@@ -18,6 +18,9 @@ import {
 } from './stmbJobs.js';
 import { hasPendingProgress } from './stmbProgress.js';
 import { clampInt, getCurrentApiInfo, getUIModelSettings } from './utils.js';
+import { isRetryableError } from './memoryRetryPolicy.js';
+import { autoRetryDelayMs, normalizeAutoRetryLimit } from './sidePromptLanePolicy.js';
+import { MEMORY_GENERATION } from './constants.js';
 
 function reject(reason) {
     throw Object.assign(new Error(reason), { backfillReason: reason });
@@ -65,6 +68,17 @@ function checkBranchRegex(settings) {
         if (Number(script.substituteRegex)) fields.push(script.findRegex);
         if (fields.some(value => String(value).includes('{{'))) reject('profile');
     }
+}
+
+/** Branch backfill memory retries: 0–5, default 2 like regular memories. */
+export function backfillMemoryRetries(settings) {
+    return clampInt(settings?.backfillMemoryRetries ?? MEMORY_GENERATION.MAX_RETRIES, 0, 5);
+}
+
+/** Branch backfill chats at once: 1 or more, default 3. The provider's rate limits are the only cap. */
+export function backfillChatsAtOnce(settings) {
+    const value = Math.floor(Number(settings?.backfillChatsAtOnce ?? 3));
+    return Number.isFinite(value) && value >= 1 ? value : 3;
 }
 
 function modelIdentity({ api, model, temperature, connectionProfileId, reverseProxy }) {
@@ -180,6 +194,28 @@ export function createBackfillRuntime({ io, catchup, task, settings, getPrompt }
         ...io, post, read: (ref, file) => catchup.read(ref, file, task.signal),
         attach: catchup.attach, check, configure, generate, stage,
         cached: name => worldInfoCache.get(name),
+        limits: () => ({
+            chats: backfillChatsAtOnce(defaults),
+            sidePrompts: clampInt(defaults.sidePromptsMaxConcurrent ?? 2, 1, 10),
+        }),
+        // Memories use the backfill setting; each side prompt uses its own auto-retry setting.
+        retryLimit: op => (op.kind === 'memory'
+            ? backfillMemoryRetries(defaults) : normalizeAutoRetryLimit(op.recipe.tpl?.settings?.autoRetryLimit)),
+        retryDelay: (op, attempt) => (op.kind === 'memory' ? MEMORY_GENERATION.RETRY_DELAY_MS : autoRetryDelayMs(attempt)),
+        retryable: isRetryableError,
+        wait: ms => new Promise((resolve, fail) => {
+            const signal = task.signal;
+            const stop = () => {
+                clearTimeout(timer);
+                fail(Object.assign(new Error('stopped'), { backfillReason: 'stopped' }));
+            };
+            const timer = setTimeout(() => {
+                signal?.removeEventListener?.('abort', stop);
+                resolve();
+            }, ms);
+            if (signal?.aborted) stop();
+            else signal?.addEventListener?.('abort', stop, { once: true });
+        }),
         // Off: closed chats bind when opened, so no closed chat file is ever written.
         bindClosed: () => settings?.moduleSettings?.backfillBindClosedChats !== false,
         readChat: (ref, file) => post('/api/chats/get', { avatar_url: ref.avatarUrl, ch_name: ref.characterName, file_name: file }),

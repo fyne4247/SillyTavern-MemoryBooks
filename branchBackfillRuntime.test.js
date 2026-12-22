@@ -13,6 +13,9 @@ import * as sets from './sidePromptSetDefaults.js';
 import { fingerprintRollbackEntry, matchesSidePromptSnapshot } from './memoryRollback.js';
 import { createBranchBackfill } from './branchBackfill.js';
 import { findStoredBookName } from './storedLorebookLookup.js';
+import { isRetryableError } from './memoryRetryPolicy.js';
+import { autoRetryDelayMs, normalizeAutoRetryLimit } from './sidePromptLanePolicy.js';
+import { MEMORY_GENERATION } from './constants.js';
 import { createBranchCatchup, branchBookName, isCurrentReport } from './branchCatchup.js';
 
 // Exercise the real compiler, prompt builders, history resolution, entry staging
@@ -78,11 +81,15 @@ function harness() {
             books[name] = disk(data);
         },
     };
+    const waits = [];
+    const fail = { memory: 0, report: 0 };
     const deps = {
         structuredClone, console: { log() {}, warn() {}, error() {}, debug() {} }, window: {}, newWorldInfoEntryTemplate: {},
         newWorldInfoEntryDefinition: { characterFilter: { default: [] } },
         ...profiles, ...history, ...regeneration, ...groups, ...sets, fingerprintRollbackEntry, matchesSidePromptSnapshot,
-        createBranchBackfill, findStoredBookName, name1: 'Active only', power_user: { personas: { locked: 'Branch user' } },
+        createBranchBackfill, findStoredBookName, isRetryableError, autoRetryDelayMs, normalizeAutoRetryLimit, MEMORY_GENERATION,
+        // Retry waits are recorded and skipped.
+        setTimeout: (work, ms) => { waits.push(ms); return setTimeout(work, 0); }, clearTimeout, name1: 'Active only', power_user: { personas: { locked: 'Branch user' } },
         chat: [{ mes: 'DO NOT READ', name: 'Active only' }], extension_settings: { STMemoryBooks: settings },
         worldInfoCache: cache, getStmbChatKey: ref => ref.fileName, isStmbQueueRestoring: () => false,
         hasPendingProgress: () => false, getActiveStmbJobsSnapshot: () => [], hasActiveStmbSidePromptLane: () => false,
@@ -99,11 +106,12 @@ function harness() {
         },
         moment: () => ({ format: () => 'time' }), isReportTitle: history.isSidePromptEntryTitle,
         extractMacroTokens: text => text.match(/{{[^{}]+}}/g) || [], listTemplates: async () => reports,
-        state: { calls, reports },
+        state: { calls, reports, fail },
     };
     loadModule('chatcompile.js', deps, 'compileScene, toReadableText');
     loadModule('stmemory.js', deps, 'createMemory, appendAdditionalContextSection', `
         generateMemoryWithAI = async (prompt, profile) => {
+            if (state.fail.memory-- > 0) throw new Error('network down');
             state.calls.push({ type: 'memory', prompt, model: profile.effectiveConnection.model, proxy: !!profile.effectiveConnection.reverseProxy });
             return { title: 'New memory', content: 'Summary ' + state.calls.length, keywords: ['guide'] };
         };
@@ -111,15 +119,16 @@ function harness() {
     loadModule('addlore.js', deps, 'addMemoryToLorebook, upsertLorebookEntryByTitle');
     loadModule('sidePrompts.js', deps, 'branchReportRecipes, generateBranchReport, stageBranchReport', `
         runLLM = async (prompt, conn) => {
+            if (state.fail.report-- > 0) throw new Error('network down');
             state.calls.push({ type: 'report', prompt, model: conn.model, proxy: !!conn.reverseProxy });
             return 'Report ' + state.calls.length;
         };
     `);
-    loadModule('branchBackfillRuntime.js', deps, 'createBackfillRuntime');
+    loadModule('branchBackfillRuntime.js', deps, 'createBackfillRuntime, backfillMemoryRetries, backfillChatsAtOnce');
     const engine = deps.createBackfillRuntime({ io, catchup: createBranchCatchup(io), task, settings, getPrompt: p => p.prompt });
     const scan = (mode = 'both') => engine.scan({ mode, interval: 2 });
     const run = (plan, files = ['A', 'B'], progress) => engine.run(plan, new Set(files), progress);
-    return { deps, settings, meta, copies, reports, books, cache, saves, calls, scan, run, io, taskController,
+    return { waits, fail, deps, settings, meta, copies, reports, books, cache, saves, calls, scan, run, io, taskController,
         acceptChatSaves: () => (chatSaves = []) };
 }
 
@@ -186,7 +195,8 @@ test('dynamic profiles preserve their own reverse proxy choice for memories and 
     assert.equal((await h.run(plan)).completed, 8);
     assert.ok(h.calls.every(c => c.model === 'default'));
     for (const type of ['memory', 'report']) {
-        assert.deepEqual(h.calls.filter(c => c.type === type).map(c => c.proxy), [true, false, true, false]);
+        // Both branches run at once, so only the mix is fixed, not the order.
+        assert.deepEqual(h.calls.filter(c => c.type === type).map(c => c.proxy).sort(), [false, false, true, true]);
     }
 });
 
@@ -383,6 +393,8 @@ for (const status of [404, 500]) {
     test(`settings HTTP ${status} falls back to the full lorebook list`, async () => {
         const h = harness();
         const reads = storageListing(h, () => Object.keys(h.books).map(file_id => ({ file_id })), () => { throw httpError(status); });
+        // One chat at a time, so each lookup's two reads stay next to each other.
+        h.settings.moduleSettings.backfillChatsAtOnce = 1;
         const plan = await h.scan('memories');
         assert.deepEqual((await h.run(plan)).failed, []);
         assert.ok(reads.every((path, i) => path === (i % 2 === 0 ? '/api/settings/get' : '/api/worldinfo/list')));
@@ -499,4 +511,26 @@ test('with closed-chat binding off, a closed branch is never written and binds w
     assert.deepEqual(result.unbound, ['B']);
     assert.deepEqual(saved, []);
     assert.equal(JSON.stringify({ meta: h.meta.B, copy: h.copies.B }), before);
+});
+
+test('backfill memories retry with the backfill setting and side prompts with their own auto-retry', async () => {
+    const h = harness();
+    assert.equal(h.deps.backfillMemoryRetries({}), 2);
+    assert.equal(h.deps.backfillChatsAtOnce({}), 3);
+    assert.equal(h.deps.backfillChatsAtOnce({ backfillChatsAtOnce: 40 }), 40);
+    assert.equal(h.deps.backfillChatsAtOnce({ backfillChatsAtOnce: 0 }), 3);
+    h.fail.memory = 2;
+    h.fail.report = 1;
+    for (const tpl of h.reports) tpl.settings = { ...tpl.settings, autoRetryLimit: 1 };
+    const result = await h.run(await h.scan(), ['A']);
+    assert.deepEqual(result.failed, []);
+    assert.equal(result.completed, 4);
+    assert.deepEqual(h.waits.filter(ms => ms >= 2000).sort(), [2000, 2000, 5000]);
+
+    const g = harness();
+    g.settings.moduleSettings.backfillMemoryRetries = 0;
+    g.fail.memory = 1;
+    const failed = await g.run(await g.scan('memories'), ['A']);
+    assert.deepEqual(failed.failed, [{ file: 'A', reason: 'unavailable' }]);
+    assert.deepEqual(g.waits.filter(ms => ms >= 2000), []);
 });

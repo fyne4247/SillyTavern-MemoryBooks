@@ -31,7 +31,8 @@ function fixture({ manual = false, hooks = {}, root = 'A' } = {}) {
     const saved = [];
     const calls = [];
     const compiled = [];
-    const state = { active: root, manual, hooks, chats, meta, books, saved, calls, compiled };
+    const lanes = new Map();
+    const state = { active: root, manual, hooks, chats, meta, books, saved, calls, compiled, waits: [] };
     const ref = () => ({ type: 'character', avatarUrl: 'avatar.png', fileName: state.active });
     function bind(file, name) {
         if (manual) meta[file].STMemoryBooks.manualLorebook = name;
@@ -45,12 +46,33 @@ function fixture({ manual = false, hooks = {}, root = 'A' } = {}) {
         load: async name => structuredClone(books[name]),
         post: async (url, body) => {
             assert.equal(url, '/api/worldinfo/get');
-            return structuredClone(books[body.name] || { entries: {} });
+            const data = structuredClone(books[body.name] || { entries: {} });
+            // Optionally arrive late, after the book's next save if one comes within 20 ms.
+            if (state.raceBook === body.name) {
+                await new Promise(resolve => {
+                    state.onRaceSave = resolve;
+                    setTimeout(resolve, 20);
+                });
+            }
+            return data;
         },
-        lane: async (_, work) => { await hooks.beforeSave?.(state); return work(); },
+        // One write lane per book, like the host's.
+        lane: (name, work) => {
+            const next = (lanes.get(name) || Promise.resolve()).then(async () => {
+                await hooks.beforeSave?.(state);
+                return work();
+            });
+            lanes.set(name, next.catch(() => {}));
+            return next;
+        },
         save: async (name, data) => {
             await hooks.save?.(state, name, data);
             books[name] = structuredClone(data);
+            // The host's save publishes the new book to the editor cache.
+            if (state.raceBook === name) {
+                (state.cache ||= {})[name] = structuredClone(data);
+                state.onRaceSave?.();
+            }
             saved.push(name);
         },
         refresh() {}, saveMeta() {}, warn: assert.fail,
@@ -62,6 +84,11 @@ function fixture({ manual = false, hooks = {}, root = 'A' } = {}) {
         read: async (_, file) => chats[file] && structuredClone({ meta: meta[file], messages: chats[file] }),
         busy: ref => state.busy === ref.fileName,
         check: () => { if (state.stop) throw Error('cancelled'); },
+        limits: () => state.limits,
+        retryLimit: op => state.retries?.[op.kind] ?? 0,
+        retryable: error => !error.fatal,
+        retryDelay: (op, attempt) => (op.kind === 'memory' ? 2000 : 5000 * attempt),
+        wait: async ms => { state.waits.push(ms); await hooks.wait?.(state, ms); },
         configure: async (chat, mode) => {
             const settings = chat.meta.STMemoryBooks || {};
             const profile = settings.memoryProfileKey || 'standard';
@@ -260,12 +287,15 @@ test('cancellation during generation leaves earlier saves intact and is resumabl
     const f = fixture({ hooks: { generate: state => { if (state.calls.length === 2) state.stop = true; } } });
     const result = await f.run(await f.scan());
     assert.equal(result.stopped, true);
-    assert.equal(f.saved.length, 3);
+    // One branch at a time: only the first branch's first memory was saved.
+    assert.equal(f.saved.length, 1);
     assert.equal(result.deferred, true);
     f.stop = false;
     const next = await f.run(await f.scan());
-    assert.equal(next.completed, 6);
-    assert.equal(f.calls.slice(2).some(c => c.start === 0), false);
+    // A keeps its saved memory; B and C, never bound to it, share one new first range.
+    assert.equal(next.completed, 8);
+    assert.deepEqual(f.calls.slice(2).filter(c => c.start === 0).map(c => c.file), ['B']);
+    assert.equal(f.calls.slice(2).some(c => c.file === 'A' && c.start === 0), false);
 });
 
 test('current chat switch or queued cancellation while waiting for a write never saves', async () => {
@@ -513,7 +543,7 @@ test('a paused run stops between jobs, lists its jobs first, and a rescan finish
     const plan = await f.scan('both');
     let listed = [];
     let seen = 0;
-    const result = await createBranchBackfill(f.io).run(plan, new Set(plan.branches.map(b => b.file)), () => { seen++; }, {
+    const result = await createBranchBackfill(f.io).run(plan, new Set(plan.branches.map(b => b.file)), event => { if (event.type === 'start') seen++; }, {
         paused: () => seen >= 2,
         onJobs: jobs => { listed = jobs; },
     });
@@ -567,4 +597,190 @@ test('an unbound branch starts from the related chat whose own book covers the m
     const entries = Object.values(book.entries).sort((x, y) => x.STMB_start - y.STMB_start);
     assert.deepEqual(entries.map(e => [e.STMB_chatId, e.STMB_start, e.content]),
         [['C', 0, 'B first'], ['C', 4, 'B second'], ['C', 8, 'B8 C9']]);
+});
+
+const tick = () => new Promise(resolve => setTimeout(resolve, 1));
+// Tracks how many generations run at once, overall and per branch.
+function concurrency(f) {
+    const live = new Map();
+    const peak = { all: 0, files: 0, reports: {} };
+    f.hooks.generate = async (state, chat, op) => {
+        live.set(op, chat.file);
+        peak.all = Math.max(peak.all, live.size);
+        peak.files = Math.max(peak.files, new Set(live.values()).size);
+        const reports = [...live].filter(([o, file]) => file === chat.file && o.kind === 'report').length;
+        peak.reports[chat.file] = Math.max(peak.reports[chat.file] || 0, reports);
+        await tick();
+        live.delete(op);
+    };
+    return peak;
+}
+
+for (const chats of [1, 2, 3]) {
+    test('branches run at once up to the chats limit, in order within each, with shared ranges generated once, chats=' + chats, async () => {
+        const f = fixture();
+        f.limits = { chats };
+        const peak = concurrency(f);
+        const result = await f.run(await f.scan());
+        assert.deepEqual(result.failed, []);
+        assert.equal(result.completed, 9);
+        assert.equal(result.generated, 6);
+        assert.equal(result.shared, 3);
+        assert.ok(peak.files <= chats);
+        if (chats > 1) assert.ok(peak.files > 1);
+        for (const file of ['A', 'B', 'C']) {
+            const starts = f.compiled.filter(c => c.file === file).map(c => c.start);
+            assert.deepEqual(starts, [...starts].sort((a, b) => a - b));
+            const book = await f.open(file);
+            assert.equal(Object.values(book.entries).map(e => e.content).join(' '), f.chats[file].map(m => m.mes).join(' '));
+        }
+    });
+}
+
+for (const sidePrompts of [1, 2]) {
+    test('different side prompts run together up to the side prompt limit, each in order with itself, limit=' + sidePrompts, async () => {
+        const f = fixture();
+        f.limits = { chats: 3, sidePrompts };
+        f.trackers = [['interval', 4], ['after', null]];
+        const peak = concurrency(f);
+        const result = await f.run(await f.scan('both'));
+        assert.deepEqual(result.failed, []);
+        assert.equal(result.completed, 24);
+        assert.equal(result.shared, 9);
+        assert.ok(Object.values(peak.reports).every(n => n <= sidePrompts));
+        if (sidePrompts > 1) assert.ok(Object.values(peak.reports).some(n => n > 1));
+        for (const file of ['A', 'B', 'C']) {
+            const entries = Object.values((await f.open(file)).entries);
+            for (const key of ['interval', 'after']) {
+                const expected = key === 'interval' ? 8 : f.chats[file].length;
+                assert.equal(entries.find(e => e.comment === key).content, f.chats[file].slice(0, expected).map(m => m.mes).join(' '));
+            }
+        }
+    });
+}
+
+test('a side prompt that reads past memories waits for them; a memory never waits for a side prompt', async () => {
+    const f = fixture();
+    f.limits = { chats: 1, sidePrompts: 2 };
+    f.previous = 1;
+    f.trackers = [['after', null]];
+    await f.run(await f.scan('both'), ['A']);
+    // Each run after the first reads the memory just before its range, so that memory was saved first.
+    const reports = f.calls.filter(c => c.kind === 'report');
+    assert.deepEqual(reports.map(c => c.start), [0, 4, 8]);
+    for (const call of reports.filter(c => c.start > 0)) {
+        assert.equal(call.previous.length, 1);
+        assert.equal(call.previous[0].content, f.chats.A.slice(call.start - 4, call.start).map(m => m.mes).join(' '));
+    }
+});
+
+test('retryable generation errors retry up to the limit, 2 s apart, and the branch fails only after the last', async () => {
+    let failures = 1;
+    const f = fixture({ hooks: { generate: (state, chat, op) => {
+        if (chat.file === 'A' && op.start === 4 && failures-- > 0) throw Error('timeout');
+    } } });
+    f.retries = { memory: 2 };
+    const events = [];
+    const plan = await f.scan();
+    const result = await createBranchBackfill(f.io).run(plan, new Set(['A']), event => events.push(event));
+    assert.deepEqual(result.failed, []);
+    assert.equal(result.completed, 3);
+    assert.deepEqual(f.waits, [2000]);
+    const retry = events.find(e => e.type === 'retry');
+    assert.deepEqual([retry.attempt, retry.limit, retry.op.start], [1, 2, 4]);
+    // Each later event names the job it belongs to.
+    assert.deepEqual(events.filter(e => e.type === 'done').map(e => e.op.start), [0, 4, 8]);
+
+    failures = 10;
+    const g = fixture({ hooks: { generate: (state, chat, op) => { if (op.start === 4 && failures-- > 0) throw Error('timeout'); } } });
+    g.retries = { memory: 2 };
+    const failed = await g.run(await g.scan(), ['A']);
+    assert.deepEqual(failed.failed, [{ file: 'A', reason: 'unavailable' }]);
+    assert.equal(g.calls.filter(c => c.start === 4).length, 3);
+    assert.deepEqual(g.waits, [2000, 2000]);
+});
+
+test('side prompts retry with their own limit, 5 s times the attempt', async () => {
+    let failures = 2;
+    const f = fixture({ hooks: { generate: (state, chat, op) => {
+        if (op.kind === 'report' && failures-- > 0) throw Error('blank');
+    } } });
+    f.trackers = [['interval', 4]];
+    f.retries = { report: 3 };
+    const result = await f.run(await f.scan('sideprompts'), ['A']);
+    assert.deepEqual(result.failed, []);
+    assert.deepEqual(f.waits, [5000, 10000]);
+});
+
+test('coded, non-retryable and stopped failures are never retried', async () => {
+    for (const error of [Object.assign(Error('threshold'), { backfillReason: 'threshold' }), Object.assign(Error('bad profile'), { fatal: true })]) {
+        const f = fixture({ hooks: { generate: (state, chat) => { if (chat.file === 'A') throw error; } } });
+        f.retries = { memory: 5 };
+        const result = await f.run(await f.scan(), ['A']);
+        assert.equal(result.failed.length, 1);
+        assert.deepEqual(f.waits, []);
+        assert.equal(f.calls.length, 1);
+    }
+    const f = fixture({ hooks: { generate: state => { state.stop = true; throw Error('timeout'); } } });
+    f.retries = { memory: 5 };
+    const result = await f.run(await f.scan(), ['A']);
+    assert.equal(result.stopped, true);
+    assert.deepEqual(result.failed, []);
+    assert.deepEqual(f.waits, []);
+});
+
+test('when a shared range fails in its owner, a waiting branch generates it itself', async () => {
+    const f = fixture({ hooks: { generate: async (state, chat, op) => {
+        await tick();
+        if (chat.file === 'A' && op.start === 0) throw Object.assign(Error('bad'), { fatal: true });
+    } } });
+    f.limits = { chats: 3 };
+    const result = await f.run(await f.scan());
+    assert.deepEqual(result.failed.map(b => b.file), ['A']);
+    assert.deepEqual(f.calls.filter(c => c.start === 0).map(c => c.file).sort(), ['A', 'B']);
+    // B and C still share the range B generated.
+    assert.equal(result.completed, 6);
+});
+
+test('pause lets running jobs of several branches finish, then stops; a rescan finishes the rest', async () => {
+    let pause = false;
+    const f = fixture({ hooks: { generate: async () => { pause = true; await tick(); } } });
+    f.limits = { chats: 3 };
+    const plan = await f.scan();
+    const result = await createBranchBackfill(f.io).run(plan, new Set(['A', 'B', 'C']), () => {}, { paused: () => pause });
+    assert.equal(result.paused, true);
+    assert.equal(result.stopped, false);
+    // A generated the shared first range while B and C waited for it: all three saved it.
+    assert.equal(result.completed, 3);
+    assert.equal(f.calls.length, 1);
+    pause = false;
+    f.hooks.generate = null;
+    const rest = await f.run(await f.scan());
+    assert.deepEqual(rest.failed, []);
+    assert.equal((await f.run(await f.scan())).total, 0);
+});
+
+test('stop cancels every running job of every branch and saves nothing after it', async () => {
+    const f = fixture({ hooks: { generate: async state => { await tick(); state.stop = true; } } });
+    f.limits = { chats: 3 };
+    const result = await f.run(await f.scan());
+    assert.equal(result.stopped, true);
+    assert.deepEqual(result.failed, []);
+    assert.deepEqual(f.saved, []);
+});
+
+test('a branch seeded from a donor still verifies while the donor branch saves to that book at the same time', async () => {
+    const f = fixture();
+    f.bind('B', 'B book');
+    f.books['B book'] = { entries: { 0: memory('B', 0, 3, 0, 'B first'), 1: memory('B', 4, 7, 1, 'B second') } };
+    const plan = await f.scan();
+    f.limits = { chats: 3 };
+    // Every read of B's book is overtaken by B's next save, unless it waits for B's write lane.
+    f.raceBook = 'B book';
+    // B fills its own last range while C, seeded from B's book, checks the copied part of it.
+    const result = await f.run(plan, ['B', 'C']);
+    assert.deepEqual(result.failed, []);
+    assert.equal(result.completed, 2);
+    const entries = Object.values((await f.open('C')).entries).sort((x, y) => x.STMB_start - y.STMB_start);
+    assert.deepEqual(entries.map(e => [e.STMB_chatId, e.STMB_start]), [['C', 0], ['C', 4], ['C', 8]]);
 });

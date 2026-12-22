@@ -131,10 +131,15 @@ export async function showBackfillPopup(engine, task, options) {
     const pause = button(actions, tr('STMemoryBooks_Jobs_Pause', 'Pause'), () => {
         pauseRequested = true;
         pause.disabled = true;
-        pause.textContent = tr('STMemoryBooks_Backfill_Pausing', 'Pausing after this job…');
+        pause.textContent = tr('STMemoryBooks_Backfill_PausingJobs', 'Pausing after the running jobs…');
     });
-    pause.title = tr('STMemoryBooks_Backfill_PauseHelp', 'Finish the current job, then pause. Resume from the Memory Books jobs list.');
+    pause.title = tr('STMemoryBooks_Backfill_PauseJobsHelp', 'Finish the running jobs, then pause. Resume from the Memory Books jobs list.');
     pause.hidden = true;
+    // After a run with failed chats: scan again and run only those, with no preview.
+    let retryFailed = null;
+    const retry = button(actions, tr('STMemoryBooks_Backfill_RetryFailed', 'Retry failed'), () => retryFailed?.());
+    retry.title = tr('STMemoryBooks_Backfill_RetryFailedHelp', 'Scan again and run only the chats that failed. Saved entries are kept.');
+    retry.hidden = true;
     const cancel = button(actions, tr('STMemoryBooks_Cancel', 'Cancel'), () => popup.completeCancelled());
     cancel.autofocus = true;
     let plan;
@@ -269,53 +274,75 @@ export async function showBackfillPopup(engine, task, options) {
         const files = new Set(selected().map(chat => chat.file));
         if (!files.size || scanning || running || closed) return;
         running = true;
-        start.hidden = preview.hidden = true;
+        pauseRequested = false;
+        start.hidden = preview.hidden = retry.hidden = true;
         progress.hidden = timeline.hidden = pause.hidden = false;
+        pause.disabled = false;
+        pause.textContent = tr('STMemoryBooks_Jobs_Pause', 'Pause');
+        details.replaceChildren();
         cancel.textContent = tr('STMemoryBooks_Backfill_Stop', 'Stop');
-        cancel.title = tr('STMemoryBooks_Backfill_StopHelp', 'Stop now. The current request is dropped; saved entries are kept and you can resume from the jobs list.');
+        cancel.title = tr('STMemoryBooks_Backfill_StopAllHelp', 'Stop now. Running requests are dropped; saved entries are kept and you can resume from the jobs list.');
         cancel.focus();
-        // Counts carry over from the run this one resumes.
+        // Counts carry over from the run this one resumes or retries.
         const base = resume?.done || 0;
         // Chats the paused run listed that the scan verified as complete count as covered.
         const covered = resume ? coveredFiles(resume) : [];
         const items = [];
-        let current = -1;
-        let failures = 0;
-        let saved = 0;
+        const jobs = [];
+        // Jobs running now, by index. Several branches and side prompts can run at once.
+        const active = new Map();
         let last = { completed: 0, total: 0 };
-        // A job is done only when its save completed; a stopped job stays unmarked.
-        const settle = result => {
-            if (current < 0) return;
-            const failed = result.failed.length > failures;
-            const done = result.completed > saved;
-            failures = result.failed.length;
-            saved = result.completed;
-            items[current].className = 'stmb-backfill-job' + (failed ? ' failed' : done ? ' done' : '');
-            items[current].removeAttribute('aria-current');
-            current = -1;
+        const label = index => {
+            const job = jobs[index];
+            const retrying = active.get(index);
+            items[index].textContent = jobText(job) + (retrying ? ' · ' + tr('STMemoryBooks_Backfill_RetryNote', 'retry {{attempt}} of {{limit}}', retrying) : '');
+        };
+        // A job is done only when its save completed; a stopped or skipped job stays unmarked.
+        const mark = (index, state) => {
+            items[index].className = 'stmb-backfill-job' + (state ? ' ' + state : '');
+            if (state === 'current') items[index].setAttribute('aria-current', 'step');
+            else items[index].removeAttribute('aria-current');
+        };
+        const showStatus = () => {
+            const { completed, total } = last;
+            if (active.size === 1) {
+                const [index] = active.keys();
+                status.textContent = (base + completed + 1) + ' / ' + (base + total) + ' · ' + items[index].textContent;
+            } else {
+                status.textContent = (base + completed) + ' / ' + (base + total) +
+                    (active.size ? ' · ' + tr('STMemoryBooks_Backfill_Running', 'Running jobs ({{count}})', { count: active.size }) : '');
+            }
         };
         const settings = { interval: interval.valueAsNumber || options.interval, mode: mode.value };
         let result;
         try {
-            result = await engine.run(plan, files, report => {
-                settle(report);
-                last = report;
-                const { completed, total, index, op } = report;
-                progress.max = base + total;
-                progress.value = base + completed;
-                current = index;
-                items[index].className = 'stmb-backfill-job current';
-                items[index].setAttribute('aria-current', 'step');
-                items[index].scrollIntoView?.({ block: 'nearest' });
-                status.textContent = (base + completed + 1) + ' / ' + (base + total) + ' · ' + jobText(op);
+            result = await engine.run(plan, files, event => {
+                last = event;
+                const { index, type } = event;
+                progress.max = base + event.total;
+                progress.value = base + event.completed;
+                if (type === 'start') {
+                    active.set(index, null);
+                    mark(index, 'current');
+                    items[index].scrollIntoView?.({ block: 'nearest' });
+                } else if (type === 'retry') {
+                    active.set(index, { attempt: event.attempt, limit: event.limit });
+                } else {
+                    active.delete(index);
+                    mark(index, type === 'failed' ? 'failed' : 'done');
+                }
+                label(index);
+                showStatus();
             }, {
                 paused: () => pauseRequested,
-                onJobs(jobs) {
+                onJobs(list) {
                     timeline.replaceChildren();
-                    for (const job of jobs) items.push(add(timeline, 'li', jobText(job), 'stmb-backfill-job'));
+                    for (const job of list) {
+                        jobs.push(job);
+                        items.push(add(timeline, 'li', jobText(job), 'stmb-backfill-job'));
+                    }
                 },
             });
-            settle(result);
             progress.value = base + result.completed;
             status.textContent = tr('STMemoryBooks_Backfill_Result', '{{completed}} of {{total}} saved · {{generated}} generated · {{shared}} reused',
                 { ...result, completed: base + result.completed, total: base + result.total });
@@ -331,23 +358,27 @@ export async function showBackfillPopup(engine, task, options) {
                     (detail ? ' · ' + detail : ''), 'stmb-backfill-error');
             }
         } catch (error) {
-            if (current >= 0) {
-                items[current].className = 'stmb-backfill-job';
-                items[current].removeAttribute('aria-current');
-            }
             status.textContent = backfillNotice(error.backfillReason);
             // Keep what this run saved before the error.
             // Only a cancelled task is a stop; anything else keeps its own reason.
             const reason = task.signal.aborted ? 'stopped' : error.backfillReason || 'unavailable';
             result = { completed: last.completed || 0, total: last.total || 0, failed: [], stopped: true, reason };
         } finally {
+            // Jobs still marked as running were dropped by a stop.
+            for (const index of active.keys()) {
+                mark(index, '');
+                active.set(index, null);
+                label(index);
+            }
+            active.clear();
             running = false;
             pause.hidden = true;
             cancel.textContent = tr('STMemoryBooks_Close', 'Close');
             cancel.title = '';
             cancel.focus();
         }
-        const record = recordBackfillRun({ ref: options.ref, ...settings, files: [...new Set([...files, ...covered])], result, resumed: resume });
+        const listed = [...new Set([...files, ...covered])];
+        const record = recordBackfillRun({ ref: options.ref, ...settings, files: listed, result, resumed: resume });
         resume = null;
         options.onRecord?.();
         if (record) add(details, 'p', tr('STMemoryBooks_Backfill_ResumeLater', 'Listed in the Memory Books jobs as paused. Resume it there; saved entries are kept.'));
@@ -355,6 +386,45 @@ export async function showBackfillPopup(engine, task, options) {
         if (result.unbound?.length) {
             add(details, 'p', tr('STMemoryBooks_Backfill_Unbound', 'Open these chats to bind their new books: {{chats}}', { chats: result.unbound.join(', ') }));
         }
+        const failed = new Set(result.failed.map(item => item.file));
+        if (failed.size && !result.stopped && !closed) {
+            // The retry continues this run: same settings, same listed chats, counts carried on.
+            const carried = { ...(record || {}), avatarUrl: options.ref?.avatarUrl, ...settings, files: listed, done: base + result.completed };
+            retryFailed = () => retryChats(failed, carried);
+            retry.hidden = false;
+        }
+    }
+
+    async function retryChats(failed, carried) {
+        if (scanning || running || closed) return;
+        retryFailed = null;
+        retry.hidden = true;
+        details.replaceChildren();
+        resume = carried;
+        await scan();
+        if (closed) return;
+        if (!plan) {
+            // The scan's notice stays, and so does the paused record. Offer the retry again.
+            resume = null;
+            retryFailed = () => retryChats(failed, carried);
+            retry.hidden = false;
+            return;
+        }
+        excluded.clear();
+        for (const chat of plan.branches) if (!failed.has(chat.file)) excluded.add(chat.file);
+        if (selected().length) {
+            await run();
+            return;
+        }
+        if (coveredFiles(carried).length === new Set(carried.files).size) {
+            // Everything the run listed is already saved.
+            clearPausedBackfill(carried.avatarUrl);
+            options.onRecord?.();
+            status.textContent = tr('STMemoryBooks_Backfill_NothingLeft', 'Nothing left to backfill.');
+        } else {
+            status.textContent = tr('STMemoryBooks_Backfill_ResumeBlocked', 'Some chats of the paused backfill could not be checked here. It stays in the jobs list.');
+        }
+        resume = null;
     }
 
     // The listed chats the scan found, could read and has nothing left to do in.
