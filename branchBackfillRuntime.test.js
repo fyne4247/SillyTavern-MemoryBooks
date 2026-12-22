@@ -181,6 +181,18 @@ test('the selected profile and locked persona follow each chat, even before the 
     assert.ok(h.calls.some(c => c.prompt.includes('Write for Speaker and Guide.')));
 });
 
+test('a persona lock with the same user name still shares the range with an unlocked branch', async () => {
+    const h = harness();
+    h.deps.power_user.personas.same = 'Speaker';
+    h.meta.B.persona = 'same';
+    const result = await h.run(await h.scan());
+    assert.deepEqual(result.failed, []);
+    assert.equal(result.completed, 8);
+    // The same sharing as two unlocked branches.
+    assert.equal(result.generated, 6);
+    assert.equal(result.shared, 2);
+});
+
 test('dynamic profiles preserve their own reverse proxy choice for memories and side prompts', async () => {
     const h = harness();
     h.settings.profiles[0].connection.reverseProxy = true;

@@ -142,7 +142,9 @@ export function createBackfillRuntime({ io, catchup, task, settings, getPrompt }
         const { profile, index } = branchProfile(settings, markers);
         const user = branchUser(chat);
         const expand = branchRenderer(user, chat.ref.characterName);
-        const identity = { index, user, persona: chat.meta.persona };
+        // The resolved name is what reaches the prompt. A persona lock alone must not split
+        // a shared range: an unlocked chat with the same user name gets the same memory.
+        const identity = { index, user };
         let memory = null;
         if (mode !== 'sideprompts') {
             const context = await loadContext(markers.contextSettingKey, profile.additionalContextEntries);
