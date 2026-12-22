@@ -5,6 +5,7 @@ import { Popup, POPUP_TYPE, POPUP_RESULT } from '../../../popup.js';
 import { tr } from './i18nHelpers.js';
 import { markStmbPopup } from './utils.js';
 import { clearPausedBackfill, recordBackfillRun } from './branchBackfillResume.js';
+import { layoutBackfillTree, combinedState } from './branchBackfillTree.js';
 
 export function backfillNotice(reason) {
     switch (reason) {
@@ -57,6 +58,138 @@ export function backfillJobLabel(job) {
 function jobText(job) {
     const range = job.kind === 'split' ? '' : ' · ' + job.start + '–' + job.end;
     return backfillJobLabel(job) + ' · ' + job.file + range;
+}
+
+function stateText(state, reused) {
+    switch (state) {
+        case 'running': return tr('STMemoryBooks_Jobs_Running', 'Running');
+        case 'done': return reused ? tr('STMemoryBooks_Backfill_StateReused', 'Saved, reused') : tr('STMemoryBooks_Backfill_StateDone', 'Saved');
+        case 'failed': return tr('STMemoryBooks_Jobs_Failed', 'Failed');
+        default: return tr('STMemoryBooks_Jobs_Queued', 'Queued');
+    }
+}
+
+const SVG = 'http://www.w3.org/2000/svg';
+const TREE_COL = 46;
+const TREE_ROW = 40;
+
+/**
+ * The run's jobs as a branch tree: one point where work happens, on the trunk the
+ * chats still share, so a range several branches need appears once. A point's ring
+ * is its memory and the small dots beside it are its side prompts. Selecting a point
+ * lists its jobs below the tree. update(index, state) recolours the job's point.
+ */
+function backfillTree(parent, chats, jobs, describe) {
+    const layout = layoutBackfillTree(chats, jobs);
+    const states = jobs.map(() => ({ state: 'pending', reused: false, retry: null }));
+    const wrap = add(parent, 'div', '', 'stmb-backfill-tree');
+    wrap.setAttribute('role', 'group');
+    wrap.setAttribute('aria-label', tr('STMemoryBooks_Backfill_Timeline', 'Backfill jobs'));
+    const board = add(wrap, 'div', '', 'stmb-backfill-board');
+    const width = 48 + Math.max(0, layout.columns - 1) * TREE_COL;
+    const height = layout.rows * TREE_ROW + 8;
+    board.style.width = width + 'px';
+    board.style.height = height + 'px';
+    const info = add(parent, 'div', '', 'stmb-backfill-stopinfo');
+    info.setAttribute('aria-live', 'polite');
+    const x = stop => 24 + stop.lane * TREE_COL;
+    const y = stop => stop.row * TREE_ROW + 12;
+    const svg = document.createElementNS(SVG, 'svg');
+    svg.setAttribute('class', 'stmb-backfill-wires');
+    svg.setAttribute('width', String(width));
+    svg.setAttribute('height', String(height));
+    svg.setAttribute('aria-hidden', 'true');
+    const byKey = new Map(layout.stops.map(stop => [stop.key, stop]));
+    for (const edge of layout.edges) {
+        const from = byKey.get(edge.from);
+        const to = byKey.get(edge.to);
+        const line = document.createElementNS(SVG, 'line');
+        line.setAttribute('x1', String(x(from)));
+        line.setAttribute('y1', String(y(from)));
+        line.setAttribute('x2', String(x(to)));
+        line.setAttribute('y2', String(y(to)));
+        svg.append(line);
+    }
+    board.append(svg);
+    const stopOf = new Map();
+    const views = new Map();
+    let selected = null;
+    const unitState = unit => combinedState(unit.jobs.map(i => states[i].state));
+    const unitLabel = unit => (unit.kind === 'split' ? backfillJobLabel(unit) : backfillJobLabel(unit) + ' · ' + unit.start + '–' + unit.end);
+    for (const stop of layout.stops) {
+        const element = add(board, 'button', '', 'stmb-backfill-stop');
+        element.type = 'button';
+        element.style.left = (x(stop) - 20) + 'px';
+        element.style.top = (y(stop) - 10) + 'px';
+        const memory = stop.units.find(unit => unit.kind !== 'report');
+        const orb = add(element, 'span', '', 'stmb-backfill-orb' + (memory ? '' : ' is-none'));
+        const pips = add(element, 'span', '', 'stmb-backfill-pips');
+        const pipFor = new Map(stop.units.filter(unit => unit !== memory).map(unit => [unit, add(pips, 'span', '', 'stmb-backfill-pip')]));
+        add(element, 'span', stop.split ? '⧉' : String(stop.end), 'stmb-backfill-num');
+        views.set(stop, { element, orb, memory, pipFor });
+        for (const unit of stop.units) for (const index of unit.jobs) stopOf.set(index, stop);
+        element.addEventListener('click', () => {
+            const was = selected;
+            selected = was === stop ? null : stop;
+            if (was) views.get(was).element.setAttribute('aria-pressed', 'false');
+            if (selected) element.setAttribute('aria-pressed', 'true');
+            showInfo();
+        });
+        element.setAttribute('aria-pressed', 'false');
+        paint(stop);
+    }
+
+    function paint(stop) {
+        const { element, orb, memory, pipFor } = views.get(stop);
+        const all = combinedState(stop.units.flatMap(unit => unit.jobs.map(i => states[i].state)));
+        element.dataset.state = all;
+        orb.dataset.state = memory ? unitState(memory) : all;
+        const parts = [];
+        for (const unit of stop.units) {
+            const state = unitState(unit);
+            pipFor.get(unit)?.setAttribute('data-state', state);
+            const title = unitLabel(unit) + ' · ' + stateText(state === 'partial' ? 'running' : state);
+            pipFor.get(unit)?.setAttribute('title', title);
+            parts.push(title);
+        }
+        const label = parts.join('; ') + ' · ' + stop.files.join(', ');
+        element.setAttribute('aria-label', label);
+        element.title = label;
+    }
+
+    function showInfo() {
+        info.replaceChildren();
+        if (!selected) return;
+        add(info, 'strong', selected.split ? backfillJobLabel({ kind: 'split' }) : tr('STMemoryBooks_Backfill_StopTitle', 'Up to message {{end}}', { end: selected.end }));
+        const list = add(info, 'ul');
+        for (const unit of selected.units) {
+            const item = add(list, 'li', unitLabel(unit));
+            // Chats with the same state share a line, so a wide family stays short.
+            const groups = new Map();
+            for (const index of unit.jobs) {
+                const { state, reused, retry } = states[index];
+                const text = stateText(state, reused) + (retry ? ' · ' + describe.retry(retry) : '');
+                if (!groups.has(text)) groups.set(text, { state, files: [] });
+                groups.get(text).files.push(jobs[index].file);
+            }
+            const chats = add(item, 'ul');
+            for (const [text, { state, files }] of groups) add(chats, 'li', text + ' · ' + files.join(', '), 'stmb-backfill-job ' + state);
+        }
+    }
+
+    return {
+        update(index, state, extra = {}) {
+            const entry = states[index];
+            entry.state = state;
+            if ('reused' in extra) entry.reused = !!extra.reused;
+            entry.retry = extra.retry || null;
+            const stop = stopOf.get(index);
+            if (!stop) return;
+            paint(stop);
+            if (stop === selected) showInfo();
+            if (state === 'running' && !extra.retry) views.get(stop).element.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+        },
+    };
 }
 
 /** The jobs panel row for a paused backfill. canResume: the open chat belongs to its character. */
@@ -174,9 +307,9 @@ export async function showBackfillPopup(engine, task, options) {
     const progress = add(footer, 'progress');
     progress.setAttribute('aria-label', title);
     progress.hidden = true;
-    const timeline = add(root, 'ol', '', 'stmb-backfill-timeline');
+    // The run's job tree, drawn when a run starts.
+    const timeline = add(root, 'div', '', 'stmb-backfill-timeline');
     timeline.hidden = true;
-    timeline.setAttribute('aria-label', tr('STMemoryBooks_Backfill_Timeline', 'Backfill jobs'));
     const actions = add(footer, 'div', '', 'stmb-backfill-actions');
     const start = button(actions, tr('STMemoryBooks_Backfill_Start', 'Start backfill'), run);
     let pauseRequested = false;
@@ -340,27 +473,18 @@ export async function showBackfillPopup(engine, task, options) {
         const base = resume?.done || 0;
         // Chats the paused run listed that the scan verified as complete count as covered.
         const covered = resume ? coveredFiles(resume) : [];
-        const items = [];
         const jobs = [];
+        let tree = null;
         // Jobs running now, by index. Several branches and side prompts can run at once.
         const active = new Map();
         let last = { completed: 0, total: 0 };
-        const label = index => {
-            const job = jobs[index];
-            const retrying = active.get(index);
-            items[index].textContent = jobText(job) + (retrying ? ' · ' + tr('STMemoryBooks_Backfill_RetryNote', 'retry {{attempt}} of {{limit}}', retrying) : '');
-        };
-        // A job is done only when its save completed; a stopped or skipped job stays unmarked.
-        const mark = (index, state) => {
-            items[index].className = 'stmb-backfill-job' + (state ? ' ' + state : '');
-            if (state === 'current') items[index].setAttribute('aria-current', 'step');
-            else items[index].removeAttribute('aria-current');
-        };
+        const retryText = retrying => tr('STMemoryBooks_Backfill_RetryNote', 'retry {{attempt}} of {{limit}}', retrying);
+        const label = index => jobText(jobs[index]) + (active.get(index) ? ' · ' + retryText(active.get(index)) : '');
         const showStatus = () => {
             const { completed, total } = last;
             if (active.size === 1) {
                 const [index] = active.keys();
-                status.textContent = (base + completed + 1) + ' / ' + (base + total) + ' · ' + items[index].textContent;
+                status.textContent = (base + completed + 1) + ' / ' + (base + total) + ' · ' + label(index);
             } else {
                 status.textContent = (base + completed) + ' / ' + (base + total) +
                     (active.size ? ' · ' + tr('STMemoryBooks_Backfill_Running', 'Running jobs ({{count}})', { count: active.size }) : '');
@@ -374,26 +498,25 @@ export async function showBackfillPopup(engine, task, options) {
                 const { index, type } = event;
                 progress.max = base + event.total;
                 progress.value = base + event.completed;
+                // A job is done only when its save completed; a stopped or skipped job goes back to waiting.
                 if (type === 'start') {
                     active.set(index, null);
-                    mark(index, 'current');
-                    items[index].scrollIntoView?.({ block: 'nearest' });
+                    tree?.update(index, 'running');
                 } else if (type === 'retry') {
-                    active.set(index, { attempt: event.attempt, limit: event.limit });
+                    const retrying = { attempt: event.attempt, limit: event.limit };
+                    active.set(index, retrying);
+                    tree?.update(index, 'running', { retry: retrying });
                 } else {
                     active.delete(index);
-                    mark(index, type === 'failed' ? 'failed' : 'done');
+                    tree?.update(index, type === 'failed' ? 'failed' : 'done', { reused: event.reused });
                 }
-                label(index);
                 showStatus();
             }, {
                 paused: () => pauseRequested,
                 onJobs(list) {
                     timeline.replaceChildren();
-                    for (const job of list) {
-                        jobs.push(job);
-                        items.push(add(timeline, 'li', jobText(job), 'stmb-backfill-job'));
-                    }
+                    jobs.push(...list);
+                    tree = backfillTree(timeline, plan.branches, jobs, { retry: retryText });
                 },
             });
             progress.value = base + result.completed;
@@ -418,11 +541,7 @@ export async function showBackfillPopup(engine, task, options) {
             result = { completed: last.completed || 0, total: last.total || 0, failed: [], stopped: true, reason };
         } finally {
             // Jobs still marked as running were dropped by a stop.
-            for (const index of active.keys()) {
-                mark(index, '');
-                active.set(index, null);
-                label(index);
-            }
+            for (const index of active.keys()) tree?.update(index, 'pending');
             active.clear();
             running = false;
             pause.hidden = true;
